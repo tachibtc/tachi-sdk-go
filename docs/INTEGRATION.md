@@ -52,6 +52,9 @@ an anonymous view.
 ## Error handling
 
 Every service method returns `(result, *tachi.Response, error)`.
+`resp.TachiHeight` carries the daemon's `X-Tachi-Height` header: the last
+block the answering node had committed (0 if absent), useful for
+read-your-writes checks across load-balanced nodes.
 
 - Network/transport errors (DNS, TLS, timeout, context cancellation) come
   back as a plain `error` (or `ctx.Err()` if the context was already done).
@@ -139,12 +142,13 @@ call through the shared `service` base type. Every method takes
 - [Epoch](#epoch) — Verkle-root checkpoint lookups
 - [Tx](#tx) — transaction lookup, decode/validate, broadcast, mempool, fees
 - [VTXO](#vtxo) — VTXO lookup and listing
-- [Vault](#vault) — vault listing
+- [Vault](#vault) — vault lookup, listing, exit paths
 - [Address](#address) — account-scoped balance, nonce, VTXOs, history
 - [Dashboard](#dashboard) — explorer aggregate stats and search
 - [Bitcoin](#bitcoin) — pass-through Bitcoin Core JSON-RPC proxy
 - [Sign](#sign) — cooperative-refund threshold-signing ceremony
-- [EVM](#evm) — read-only EVM calls, code, receipts, accounts, storage
+- [EVM](#evm) — read-only EVM calls, code, receipts, accounts, storage, logs, pubkey lookup
+- [PaymentRequest](#paymentrequest) — on-chain payment requests
 - [Watchtower](#watchtower) — vault breach detection status and receipts
 - [WS](#ws-live-subscriptions) — live event subscriptions over WebSocket
 
@@ -156,6 +160,7 @@ call through the shared `service` base type. Every method takes
 c.Node.Health(ctx) (*HealthResponse, *Response, error)
 c.Node.ChainHealth(ctx) (*ChainHealthResponse, *Response, error)
 c.Node.Info(ctx) (*NodeInfoResponse, *Response, error)
+c.Node.SettlementInfo(ctx) (*SettlementInfoResponse, *Response, error)
 c.Node.Status(ctx) (*CometRPCResponse, *Response, error)
 c.Node.NetInfo(ctx) (*CometRPCResponse, *Response, error)
 c.Node.ConsensusState(ctx) (*CometRPCResponse, *Response, error)
@@ -165,7 +170,8 @@ c.Node.Query(ctx, path string, opts *QueryOptions) (*CometRPCResponse, *Response
 
 - **`Health`** — `GET /health`. Liveness probe. `HealthResponse{Status, Validators}`.
 - **`ChainHealth`** — `GET /health/chain`. Alerting check: is the node committing blocks and under its memory threshold. `ChainHealthResponse{Status, Problems, Height, LastBlockAgeSeconds, MaxBlockAgeSeconds, MemoryBytes, MaxMemoryBytes}`. An unhealthy node answers 503; the decoded body is still returned alongside the `*ErrorResponse`.
-- **`Info`** — `GET /tachi_nodeInfo`. `NodeInfoResponse{Version, ChainID, NodeID, Network, Moniker, SyncStatus, LatestBlockHeight, LatestBlockTime, EpochBlocks, Peers}`.
+- **`Info`** — `GET /tachi_nodeInfo`. `NodeInfoResponse{Version, ChainID, NodeID, Network, Moniker, SyncStatus, LatestBlockHeight, LatestBlockTime, EpochBlocks, Peers, Features, EVMChainID}`. `Features` lists runtimes (`script`, `evm`) and gated rules (`withdraw_lock`, `lock_consent`, `vault_close`, `payment_requests`) as `FeatureInfo{Name, Kind, Active, ActivationHeight}`; `EVMChainID` is the EIP-155 chain id for signing EVM txs.
+- **`SettlementInfo`** — `GET /tachi_settlementInfo`. `SettlementInfoResponse{Address, LatestSettledEpoch, LatestTxid, LatestClosedEpoch, LagEpochs, BalanceSat, AnchorsLeft, Height}`: the quorum's L1 settlement address, the newest epoch seen anchored on Bitcoin, how far settlement trails, and the anchor budget left.
 - **`Status`** — `GET /tachi_status`, forwards CometBFT `/status` verbatim in `CometRPCResponse.Result`.
 - **`NetInfo`** — `GET /tachi_netInfo`, forwards CometBFT `net_info` (peer connections).
 - **`ConsensusState`** — `GET /tachi_consensusState`, forwards CometBFT `consensus_state` (round/step/proposer).
@@ -262,9 +268,11 @@ c.Epoch.List(ctx, page, pageSize int) (*ListEpochsResponse, *Response, error)
 ```
 
 `GetEpochResponse{Hash, Height, BitcoinBlockHeight, Status, Timestamp,
-TxCount, TxHashes, HATCount, L1SettlementTxID}` — `Status` is `"open"` or
-`"closed"`; `BitcoinBlockHeight`/`Timestamp`/`L1SettlementTxID` are unset
-until the epoch is L1-settled.
+TxCount, TxHashes, HATCount, L1SettlementTxID, Size, Fees, Proposer}` —
+`Status` is `"open"` or `"closed"`; `BitcoinBlockHeight`/`Timestamp`/`L1SettlementTxID`
+are unset until the epoch is L1-settled. `Size` (bytes), `Fees`
+(`EpochFees{Count, Total, Min, Avg, Median, P90, Max}`) and `Proposer` are
+nil for epochs closed before the daemon recorded them.
 
 - **`Get`** — `GET /tachi_epoch?id=`. Look up by sequential `EpochID`.
 - **`ByHash`** — `GET /tachi_epoch?hash=`. Look up by the epoch's Verkle root hash.
@@ -291,18 +299,26 @@ c.Tx.Decode(ctx, hexTx string) (*TxDecodeResponse, *Response, error)
 c.Tx.Validate(ctx, hexTx string) (*TxValidateResponse, *Response, error)
 c.Tx.BroadcastSync(ctx, hexTx string) (*CometRPCResponse, *Response, error)
 c.Tx.BroadcastAsync(ctx, hexTx string) (*CometRPCResponse, *Response, error)
-c.Tx.FeeEstimate(ctx) (*FeeEstimateResponse, *Response, error)
+c.Tx.FeeEstimate(ctx, opts ...*FeeEstimateOptions) (*FeeEstimateResponse, *Response, error)
+c.Tx.Status(ctx, hash string) (*TxStatusResponse, *Response, error)
+c.Tx.Withdraw(ctx, txHash string) (*WithdrawResponse, *Response, error)
+c.Tx.DepositStatus(ctx, txid string, vout uint32) (*DepositStatusResponse, *Response, error)
+c.Tx.VerifyProof(ctx, rip json.RawMessage) (*ProofVerifyResponse, *Response, error)
 ```
 
 - **`Get`** — `GET /tachi_tx?hash=`. Looks up committed txs first, falls back to mempool. `hash` is the 40-char hex CometBFT hash. `opts.HAT` attaches the HAT commitment for the tx's first spent VTXO; `opts.RIP` additionally attaches a recursive inclusion proof and requires `opts.OriginEpoch`/`opts.FinalEpoch`. For `evm_deploy`/`evm_call` txs, `EVM` (`*TxEVM`) carries from/to/contract address, nonce, gas, max fee, input and method id; once `EVM.Executed`, the embedded `*EVMExecution` adds status, error, gas used, fee/refund sats, return data and logs, and `Vout` gains the gas-refund VTXO marked `Refund: true`.
 - **`Raw`** — `GET /tachi_txRaw?hash=`. Just `{TxHash, Hex}` — no decoding.
 - **`List`** — `GET /tachi_listTransactions`. Height-cursor paginated, newest-first — see [Pagination](#pagination).
 - **`Mempool`** — `GET /tachi_mempool`. All pending transactions in the CometBFT unconfirmed pool.
-- **`Decode`** — `POST /tachi_txDecode` `{"hex": hexTx}`. Decodes without broadcasting or checking chain state.
+- **`Decode`** — `POST /tachi_txDecode` `{"hex": hexTx}`. Decodes without broadcasting or checking chain state. Also reports `PSBTBytes`/`VaultPayloadBytes`, and for EVM txs `EVMTo`, `EVMData`, `GasLimit`, `GasPrice`.
 - **`Validate`** — `POST /tachi_txValidate` `{"hex": hexTx}`. Runs CometBFT `CheckTx` without broadcasting; `TxValidateResponse{Valid, Code, Log}`.
 - **`BroadcastSync`** — `POST /tachi_txBroadcastSync` `{"tx": hexTx}`. Waits for `CheckTx` to complete.
 - **`BroadcastAsync`** — `POST /tachi_txBroadcastAsync` `{"tx": hexTx}`. Returns immediately.
-- **`FeeEstimate`** — `GET /tachi_feeEstimate`. `{MinFeeSat, AvgFeeSat, RecommendedFeeSat}` derived from recent blocks.
+- **`FeeEstimate`** — `GET /tachi_feeEstimate`. `{MinFeeSat, AvgFeeSat, RecommendedFeeSat, SampleSize, FromHeight, ToHeight, IsEstimate, MinGasPrice, GasPriceUnit}` derived from the last 20 blocks. `opts.Type` averages only that tx type (echoed as `Type`); `opts.Gas` (e.g. `EVMCallResponse.GasUsed`) adds `GasFeeSat`, the exact gas cost at the protocol minimum gas price. `opts` may be nil.
+- **`Status`** — `GET /tachi_txStatus?hash=`. Finality stage, weakest first: `not_found`, `mempool`, `failed`, `committed`, `epoch_closed`, `l1_anchored`, with block/epoch/root and `L1SettlementTxid`/`SettledByEpoch` once anchored. An unknown hash is `not_found`, not an error.
+- **`Withdraw`** — `GET /tachi_withdraw?tx_hash=`. The L1 payout record of a committed `TxWithdraw`: `{Status ("pending"/"settled"), AmountSat, DestScript, RecordedHeight}`. 404 if none.
+- **`DepositStatus`** — `GET /tachi_depositStatus?txid=&vout=`. Whether an L1 outpoint was credited by a `TxDeposit`: `claimed`, `vault_funding` (`FundsVault` set), `claimable`, `confirming`, `l1_mempool`, `l1_not_found` or `unclaimed` (node could not check L1). `txid` is display byte order (as explorers show it).
+- **`VerifyProof`** — `POST /tachi_proofVerify` `{"rip": ...}`. Checks a RIP proof exactly as `Get` with `opts.RIP` returned it (`tx.RIP`) against the node's own root for its final epoch. Invalid proofs are `Valid: false` with a `Reason`, not an error. The root is node-local, so cross-check another node for high-value decisions.
 
 ```go
 tx, _, err := c.Tx.Get(ctx, txHash, &tachi.TxOptions{HAT: true})
@@ -315,8 +331,11 @@ if !valid.Valid {
 
 resp, _, err := c.Tx.BroadcastSync(ctx, hexTx)
 
-fee, _, err := c.Tx.FeeEstimate(ctx)
+fee, _, err := c.Tx.FeeEstimate(ctx, &tachi.FeeEstimateOptions{Type: "transfer"})
 fmt.Println("use", fee.RecommendedFeeSat, "sat")
+
+st, _, err := c.Tx.Status(ctx, txHash)
+fmt.Println(st.Finality, st.L1SettlementTxid)
 ```
 
 ### VTXO
@@ -347,9 +366,13 @@ fmt.Println(locked.Count, "VTXOs locked to", locked.Vault)
 
 ```go
 c.Vault.List(ctx, user string, page, pageSize int) (*ListVaultsResponse, *Response, error)
+c.Vault.Get(ctx, vaultID string) (*VaultResponse, *Response, error)
+c.Vault.Exits(ctx, vaultID string) (*VaultExitsResponse, *Response, error)
 ```
 
 - **`List`** — `GET /tachi_listVaults?user=`. Page-number paginated vaults owned by `user` (a public key or taproot address). `VaultListItem{VaultID, Name, State, LatestStateNum, FundingTxid, FundingVout, Address, CSVDelay, Threshold, QuorumKeyset, UserKey}` — the last four (reconstruction params) are only populated with `WithAPIKey` set to a master or vault-scoped key; omitted otherwise. `Name` is an untrusted, opener-chosen display label — HTML-escape it before rendering.
+- **`Get`** — `GET /tachi_vault?vault_id=`. One vault (`VaultListItem` fields, same redaction) plus `LockedSat`/`LockedCount` for the VTXOs escrowed to it. 404 if unknown.
+- **`Exits`** — `GET /tachi_vaultExits?vault_id=`. Requires `WithAPIKey` (master or vault-scoped key; 401 otherwise). `VaultExitsResponse{L1Checked, FundingUnspent, FundingConfirmations, LockedCount, Cooperative, Unilateral, FeeRateSatVB, ...}`; each `VaultExitPath` says whether it is `Available` now (or the `Reason` not), who it `Requires`, and its estimated vsize/fee.
 
 ```go
 vaults, _, err := c.Vault.List(ctx, userPubkeyHex, 1, 50)
@@ -374,8 +397,8 @@ or 32/33-byte hex) throughout this service.
 
 - **`Get`** — `GET /tachi_address`. One-call account summary: `{Pubkey, BalanceSat, Nonce, VTXOCount}`.
 - **`VTXOs`** — `GET /tachi_addressVtxos`. Unspent VTXOs by default; pass `includeSpent=true` for full history. Items are `VTXOItem`, the same shape as `VTXOResponse` (see [VTXO](#vtxo)).
-- **`Transactions`** — `GET /tachi_addressTransactions`. Height-cursor paginated (`opts.BeforeHeight`, `opts.PageSize`) — see [Pagination](#pagination). The scan is bounded by a server-side time budget rather than a fixed block count, so a sparse address can return zero transactions along with a valid cursor to keep walking.
-- **`Balance`** — `GET /tachi_balance`. Just `{Pubkey, BalanceSat}`.
+- **`Transactions`** — `GET /tachi_addressTransactions`. Height-cursor paginated (`opts.BeforeHeight`, `opts.PageSize`); `opts.AfterHeight` is an exclusive lower bound where the scan stops, and `opts.Type` keeps one tx type — see [Pagination](#pagination). The scan is bounded by a server-side time budget rather than a fixed block count, so a sparse address can return zero transactions along with a valid cursor to keep walking.
+- **`Balance`** — `GET /tachi_balance`. `{Pubkey, BalanceSat, AvailableSat, LockedSat, PendingOutSat, PendingInSat, MempoolChecked, Height}`. `BalanceSat` includes locked VTXOs; `AvailableSat` is what the owner can spend now. When `MempoolChecked` is false the pending fields are partial.
 - **`Nonce`** — `GET /tachi_nonce`. `{Address, Nonce, NextNonce}` — use `NextNonce` for your next outgoing transaction. For EVM txs (`TxDeploy`/`TxCall`), use `EVM.Account(pubkey).Nonce` instead: `NextNonce` is one too high for them.
 - **`Mempool`** — `GET /tachi_mempoolByAddress`. Pending transactions crediting or spending this address. Poll once for current state, then prefer `WS.Subscribe` for new arrivals instead of re-polling.
 
@@ -521,6 +544,8 @@ c.EVM.Code(ctx, address string) (*EVMCodeResponse, *Response, error)
 c.EVM.Receipt(ctx, hash string) (*EVMReceiptResponse, *Response, error)
 c.EVM.Account(ctx, address string) (*EVMAccountResponse, *Response, error)
 c.EVM.Storage(ctx, address, slot string) (*EVMStorageResponse, *Response, error)
+c.EVM.Logs(ctx, f *EVMLogsFilter) (*EVMLogsResponse, *Response, error)
+c.EVM.Pubkey(ctx, address string) (*EVMPubkeyResponse, *Response, error)
 ```
 
 Addresses are `0x`-prefixed 20-byte hex; hashes are 32-byte hex. All reads are against committed state.
@@ -530,6 +555,10 @@ Addresses are `0x`-prefixed 20-byte hex; hashes are 32-byte hex. All reads are a
 - **`Receipt`** — `GET /tachi_evmReceipt?hash=`. Status (1 ok, 0 reverted but applied), gas, fee/refund sats, return data and logs, plus tx hash, height, index, block time, sender and gas params. If the node's CometBFT hasn't indexed the tx, only the stored receipt fields are set. 400 `*ErrorResponse` if there is no receipt.
 - **`Account`** — `GET /tachi_evmAccount?address=`. Takes a `0x` address or a Tachi pubkey hex (echoed back as `Pubkey`). `{Address, Pubkey, Nonce, IsContract, CodeSize, CodeHash}`; with a pubkey, `Nonce` is the sender nonce the next tx must use.
 - **`Storage`** — `GET /tachi_evmStorage?address=&slot=`. One 32-byte slot value; `slot` is hex of up to 32 bytes, left-padded.
+- **`Logs`** — `GET /tachi_evmLogs`. Like `eth_getLogs`: logs from committed SatVM txs between `f.FromHeight` and `f.ToHeight` (0 = tip; at most 2,000 blocks), filtered by `f.Address` and `f.Topics` (topic0..topic3, `""` matches anything). Each `EVMLogItem` adds `TxHash`, `Height`, `TxIndex`. If `Truncated`, call again from `ScannedTo + 1`. At most 4 scans run at once (429 when busy).
+- **`Pubkey`** — `GET /tachi_evmPubkey?address=`. Resolves an EVM address to the Bitcoin pubkey it derives from and its P2TR `BitcoinAddress`. Only addresses that signed a tx or owned a VTXO are known (404 otherwise).
+
+`TxEVM` and `EVMReceiptResponse` also carry the sender's P2TR `BitcoinAddress`.
 
 ```go
 contract := "0x1bcb7ebf2a7bbfa12898d99fc8fb29354a16de58"
@@ -545,6 +574,23 @@ if err != nil {
 }
 if tx.EVM != nil && tx.EVM.Executed {
 	fmt.Println(tx.EVM.Status, tx.EVM.GasUsed, tx.EVM.FeeSats, tx.EVM.RefundSats)
+}
+```
+
+### PaymentRequest
+
+```go
+c.PaymentRequest.Get(ctx, id string) (*PaymentRequestResponse, *Response, error)
+c.PaymentRequest.List(ctx, payee string, opts *ListPaymentRequestsOptions) (*ListPaymentRequestsResponse, *Response, error)
+```
+
+- **`Get`** — `GET /tachi_paymentRequest?id=`. One request by ID (the hash of its `payment_request` tx): `{RequestID, Payee, Amount, ExpiryHeight, Memo, CreatedHeight, Status, ClosedHeight, PaidTx, Payer, PaidAmount}`. `Status` is `open`, `paid`, `cancelled` or `expired` as of the next block. `Memo` is untrusted user data. 404 if unknown.
+- **`List`** — `GET /tachi_listPaymentRequests?payee=`. A payee's requests, oldest first, with `Total`. Paginated by `opts.Limit` (default 50, max 500) and `opts.Offset`; `opts` may be nil.
+
+```go
+reqs, _, err := c.PaymentRequest.List(ctx, payeePubkey, nil)
+for _, r := range reqs.PaymentRequests {
+	fmt.Println(r.RequestID, r.Amount, r.Status)
 }
 ```
 

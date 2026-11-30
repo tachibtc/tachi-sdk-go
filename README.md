@@ -61,7 +61,8 @@ beginner guide to deploying and calling Solidity contracts from Go.
 
 Every call returns `(result, *tachi.Response, error)`. `*tachi.Response`
 wraps the raw `*http.Response` — check it for status code, rate-limit
-headers, etc. On a non-2xx response, `err` is a `*tachi.ErrorResponse`.
+headers, etc. — and exposes `TachiHeight`, the daemon's `X-Tachi-Height`
+header (the last block the answering node had committed). On a non-2xx response, `err` is a `*tachi.ErrorResponse`.
 
 ## Services
 
@@ -77,7 +78,8 @@ compact signature index.
 ```go
 Health(ctx) (*HealthResponse, *Response, error)                          // GET /health
 ChainHealth(ctx) (*ChainHealthResponse, *Response, error)                // GET /health/chain
-Info(ctx) (*NodeInfoResponse, *Response, error)                          // GET /tachi_nodeInfo
+Info(ctx) (*NodeInfoResponse, *Response, error)                          // GET /tachi_nodeInfo (Features, EVMChainID)
+SettlementInfo(ctx) (*SettlementInfoResponse, *Response, error)          // GET /tachi_settlementInfo
 Status(ctx) (*CometRPCResponse, *Response, error)                        // GET /tachi_status
 NetInfo(ctx) (*CometRPCResponse, *Response, error)                       // GET /tachi_netInfo
 ConsensusState(ctx) (*CometRPCResponse, *Response, error)                // GET /tachi_consensusState
@@ -112,7 +114,7 @@ ByHash(ctx, hash string) (*BlockResponse, *Response, error)                  // 
 ### `c.Epoch` — Verkle-root checkpoint lookups
 
 ```go
-Get(ctx, id uint32) (*GetEpochResponse, *Response, error)             // GET /tachi_epoch?id=
+Get(ctx, id uint32) (*GetEpochResponse, *Response, error)             // GET /tachi_epoch?id= (Size, Fees, Proposer)
 ByHash(ctx, hash string) (*GetEpochResponse, *Response, error)         // GET /tachi_epoch?hash=
 List(ctx, page, pageSize int) (*ListEpochsResponse, *Response, error) // GET /tachi_listEpochs
 ```
@@ -128,7 +130,11 @@ Decode(ctx, hexTx string) (*TxDecodeResponse, *Response, error)                 
 Validate(ctx, hexTx string) (*TxValidateResponse, *Response, error)                // POST /tachi_txValidate
 BroadcastSync(ctx, hexTx string) (*CometRPCResponse, *Response, error)             // POST /tachi_txBroadcastSync
 BroadcastAsync(ctx, hexTx string) (*CometRPCResponse, *Response, error)            // POST /tachi_txBroadcastAsync
-FeeEstimate(ctx) (*FeeEstimateResponse, *Response, error)                          // GET /tachi_feeEstimate
+FeeEstimate(ctx, opts ...*FeeEstimateOptions) (*FeeEstimateResponse, *Response, error) // GET /tachi_feeEstimate?type=&gas=
+Status(ctx, hash string) (*TxStatusResponse, *Response, error)                     // GET /tachi_txStatus
+Withdraw(ctx, txHash string) (*WithdrawResponse, *Response, error)                 // GET /tachi_withdraw
+DepositStatus(ctx, txid string, vout uint32) (*DepositStatusResponse, *Response, error) // GET /tachi_depositStatus
+VerifyProof(ctx, rip json.RawMessage) (*ProofVerifyResponse, *Response, error)     // POST /tachi_proofVerify
 ```
 
 ### `c.VTXO` — VTXO lookup and listing
@@ -139,14 +145,17 @@ Locked(ctx, vault string) (*LockedVTXOsResponse, *Response, error)       // GET 
 List(ctx, page, pageSize int) (*ListVTXOsResponse, *Response, error)     // GET /tachi_listVtxos
 ```
 
-### `c.Vault` — vault listing
+### `c.Vault` — vault lookup, listing, exit paths
 
 ```go
 List(ctx, user string, page, pageSize int) (*ListVaultsResponse, *Response, error) // GET /tachi_listVaults
+Get(ctx, vaultID string) (*VaultResponse, *Response, error)                        // GET /tachi_vault
+Exits(ctx, vaultID string) (*VaultExitsResponse, *Response, error)                 // GET /tachi_vaultExits (API key required)
 ```
 
 Reconstruction fields (`CSVDelay`, `Threshold`, `QuorumKeyset`, `UserKey`)
-are only populated with `WithAPIKey`.
+are only populated with `WithAPIKey`; `Exits` needs a master or
+vault-scoped key.
 
 ### `c.Address` — account-scoped balance, nonce, VTXOs, history
 
@@ -154,7 +163,7 @@ are only populated with `WithAPIKey`.
 Get(ctx, address string) (*AddressResponse, *Response, error)                                    // GET /tachi_address
 VTXOs(ctx, address string, includeSpent bool) (*AddressVTXOsResponse, *Response, error)          // GET /tachi_addressVtxos
 Transactions(ctx, address string, opts *AddressTransactionsOptions) (*AddressTransactionsResponse, *Response, error) // GET /tachi_addressTransactions
-Balance(ctx, address string) (*BalanceResponse, *Response, error)                                 // GET /tachi_balance
+Balance(ctx, address string) (*BalanceResponse, *Response, error)                                 // GET /tachi_balance (available/locked/pending split)
 Nonce(ctx, address string) (*NonceResponse, *Response, error)                                     // GET /tachi_nonce
 Mempool(ctx, address string) (*MempoolByAddressResponse, *Response, error)                        // GET /tachi_mempoolByAddress
 ```
@@ -181,10 +190,10 @@ methods need `WithAPIKey` set to the daemon's master `BTC_RPC_API_KEY`. See
 
 ```go
 Transaction(ctx, tx *RefundTx) (*SignTransactionResponse, *Response, error) // POST /tachi_signTransaction
-Transfer(ctx, tx *TransferTx) (*TransferCosignResponse, *Response, error)   // POST /tachi_signTransfer (regtest only)
+Transfer(ctx, tx *TransferTx) (*TransferCosignResponse, *Response, error)   // POST /tachi_signTransfer (regtest; signet once vault_close is active)
 ```
 
-### `c.EVM` — read-only EVM calls, code, receipts, accounts, storage
+### `c.EVM` — read-only EVM calls, code, receipts, accounts, storage, logs
 
 ```go
 Call(ctx, req *EVMCallRequest) (*EVMCallResponse, *Response, error)      // POST /tachi_evmCall
@@ -192,6 +201,15 @@ Code(ctx, address string) (*EVMCodeResponse, *Response, error)           // GET 
 Receipt(ctx, hash string) (*EVMReceiptResponse, *Response, error)        // GET /tachi_evmReceipt
 Account(ctx, address string) (*EVMAccountResponse, *Response, error)     // GET /tachi_evmAccount
 Storage(ctx, address, slot string) (*EVMStorageResponse, *Response, error) // GET /tachi_evmStorage
+Logs(ctx, f *EVMLogsFilter) (*EVMLogsResponse, *Response, error)          // GET /tachi_evmLogs
+Pubkey(ctx, address string) (*EVMPubkeyResponse, *Response, error)        // GET /tachi_evmPubkey
+```
+
+### `c.PaymentRequest` — on-chain payment requests
+
+```go
+Get(ctx, id string) (*PaymentRequestResponse, *Response, error)                                         // GET /tachi_paymentRequest
+List(ctx, payee string, opts *ListPaymentRequestsOptions) (*ListPaymentRequestsResponse, *Response, error) // GET /tachi_listPaymentRequests
 ```
 
 ### `c.Watchtower` — vault breach detection status and receipts

@@ -2,6 +2,7 @@ package tachi
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"testing"
 )
@@ -51,5 +52,19 @@ func TestEpochService_List(t *testing.T) {
 	}
 	if got.Total != 19 {
 		t.Errorf("Total = %d, want 19", got.Total)
+	}
+}
+
+func TestEpochService_Get_SizeFeesProposer(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_epoch", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"hash":"8386","height":1938500,"bitcoin_block_height":null,"status":"closed","timestamp":1796055430,"tx_count":1,"tx_hashes":["aa"],"hat_count":0,"size":512,"fees":{"count":1,"total":7,"min":7,"avg":7,"median":7,"p90":7,"max":7},"proposer":"f125"}`)
+	})
+	got, _, err := ts.client.Epoch.Get(context.Background(), 1938500)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Size == nil || *got.Size != 512 || got.Fees == nil || got.Fees.P90 != 7 || got.Proposer == nil || *got.Proposer != "f125" {
+		t.Errorf("got %+v", got)
 	}
 }

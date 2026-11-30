@@ -2,6 +2,8 @@ package tachi
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"testing"
 )
@@ -169,5 +171,101 @@ func TestTxService_FeeEstimate(t *testing.T) {
 	}
 	if got.RecommendedFeeSat != 2 {
 		t.Errorf("RecommendedFeeSat = %d, want 2", got.RecommendedFeeSat)
+	}
+}
+
+func TestTxService_FeeEstimate_Options(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_feeEstimate", func(w http.ResponseWriter, r *http.Request) {
+		testQueryParam(t, r, "type", "evm_call")
+		testQueryParam(t, r, "gas", "21000")
+		w.Header().Set("X-Tachi-Height", "1938513")
+		_, _ = io.WriteString(w, `{"min_fee_sat":1,"avg_fee_sat":0,"recommended_fee_sat":1,"type":"evm_call","sample_size":0,"from_height":1938494,"to_height":1938513,"is_estimate":true,"gas_fee_sat":21,"min_gas_price":1,"gas_price_unit":1000}`)
+	})
+	got, resp, err := ts.client.Tx.FeeEstimate(context.Background(), &FeeEstimateOptions{Type: "evm_call", Gas: 21000})
+	if err != nil {
+		t.Fatalf("FeeEstimate: %v", err)
+	}
+	if got.GasFeeSat == nil || *got.GasFeeSat != 21 || got.GasPriceUnit != 1000 || got.ToHeight != 1938513 || !got.IsEstimate {
+		t.Errorf("got %+v", got)
+	}
+	if resp.TachiHeight != 1938513 {
+		t.Errorf("TachiHeight = %d, want 1938513", resp.TachiHeight)
+	}
+}
+
+func TestTxService_Status(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_txStatus", func(w http.ResponseWriter, r *http.Request) {
+		testQueryParam(t, r, "hash", "9796")
+		_, _ = io.WriteString(w, `{"tx_hash":"9796","finality":"l1_anchored","code":0,"block_height":1934903,"block_time":1796036872,"epoch":1934900,"epoch_root":"808e","l1_settlement_txid":"7f8d","settled_by_epoch":1938485,"height":1938515}`)
+	})
+	got, _, err := ts.client.Tx.Status(context.Background(), "9796")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if got.Finality != "l1_anchored" || got.Code == nil || *got.Code != 0 || got.SettledByEpoch == nil || *got.SettledByEpoch != 1938485 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestTxService_Withdraw(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_withdraw", func(w http.ResponseWriter, r *http.Request) {
+		testQueryParam(t, r, "tx_hash", "abcd")
+		_, _ = io.WriteString(w, `{"tx_hash":"abcd","status":"pending","amount_sat":5000,"dest_script":"5120aa","recorded_height":10,"height":12}`)
+	})
+	got, _, err := ts.client.Tx.Withdraw(context.Background(), "abcd")
+	if err != nil {
+		t.Fatalf("Withdraw: %v", err)
+	}
+	if got.Status != "pending" || got.AmountSat != 5000 || got.DestScript != "5120aa" || got.RecordedHeight != 10 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestTxService_DepositStatus(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_depositStatus", func(w http.ResponseWriter, r *http.Request) {
+		testQueryParam(t, r, "txid", "0c66")
+		testQueryParam(t, r, "vout", "1")
+		_, _ = io.WriteString(w, `{"txid":"0c66","vout":1,"status":"vault_funding","claimed":false,"funds_vault":"82d2","min_confirmations":1,"height":1938523}`)
+	})
+	got, _, err := ts.client.Tx.DepositStatus(context.Background(), "0c66", 1)
+	if err != nil {
+		t.Fatalf("DepositStatus: %v", err)
+	}
+	if got.Status != "vault_funding" || got.FundsVault != "82d2" || got.Confirmations != nil || got.MinConfirmations != 1 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestTxService_VerifyProof(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_proofVerify", func(w http.ResponseWriter, r *http.Request) {
+		testMethod(t, r, http.MethodPost)
+		testBody(t, r, map[string]interface{}{"rip": map[string]interface{}{"vtxo_id": "aa"}})
+		_, _ = io.WriteString(w, `{"valid":false,"reason":"root mismatch","vtxo_id":"aa","origin_epoch":1,"final_epoch":2,"verified":"..."}`)
+	})
+	got, _, err := ts.client.Tx.VerifyProof(context.Background(), json.RawMessage(`{"vtxo_id":"aa"}`))
+	if err != nil {
+		t.Fatalf("VerifyProof: %v", err)
+	}
+	if got.Valid || got.Reason != "root mismatch" || got.FinalEpoch != 2 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestTxService_Decode_EVMFields(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_txDecode", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"tx_hash":"aa","type":"evm_call","psbt_bytes":0,"vault_payload_bytes":0,"evm_to":"0xa0fb","evm_data":"0xa9059cbb","gas_limit":67099,"gas_price":1}`)
+	})
+	got, _, err := ts.client.Tx.Decode(context.Background(), "00")
+	if err != nil {
+		t.Fatalf("Decode: %v", err)
+	}
+	if got.EVMTo != "0xa0fb" || got.EVMData != "0xa9059cbb" || got.GasLimit != 67099 || got.GasPrice != 1 {
+		t.Errorf("got %+v", got)
 	}
 }

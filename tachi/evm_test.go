@@ -93,3 +93,40 @@ func TestGetTransactionResponse_EVM(t *testing.T) {
 		t.Errorf("done = %+v / %+v", done.EVM, done.Vout)
 	}
 }
+
+func TestEVMService_Pubkey(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_evmPubkey", func(w http.ResponseWriter, r *http.Request) {
+		testQueryParam(t, r, "address", "0x0ddb")
+		_, _ = io.WriteString(w, `{"address":"0x0ddb","pubkey":"d613","bitcoin_address":"bcrt1p6cf3"}`)
+	})
+	got, _, err := ts.client.EVM.Pubkey(context.Background(), "0x0ddb")
+	if err != nil {
+		t.Fatalf("Pubkey: %v", err)
+	}
+	if got.Pubkey != "d613" || got.BitcoinAddress != "bcrt1p6cf3" {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestEVMService_Logs(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_evmLogs", func(w http.ResponseWriter, r *http.Request) {
+		testQueryParam(t, r, "from_height", "1501500")
+		testQueryParam(t, r, "to_height", "1503499")
+		testQueryParam(t, r, "address", "0xee8f")
+		testQueryParam(t, r, "topic0", "0xddf2")
+		testQueryParamAbsent(t, r, "topic1")
+		testQueryParam(t, r, "topic2", "0x0000")
+		_, _ = io.WriteString(w, `{"logs":[{"log_index":0,"address":"0xee8f","topics":["0xddf2"],"data":"0x","tx_hash":"0a17","height":1502133,"tx_index":0}],"scanned_to":1503499,"truncated":false}`)
+	})
+	got, _, err := ts.client.EVM.Logs(context.Background(), &EVMLogsFilter{
+		FromHeight: 1501500, ToHeight: 1503499, Address: "0xee8f", Topics: []string{"0xddf2", "", "0x0000"},
+	})
+	if err != nil {
+		t.Fatalf("Logs: %v", err)
+	}
+	if len(got.Logs) != 1 || got.Logs[0].TxHash != "0a17" || got.Logs[0].Address != "0xee8f" || got.ScannedTo != 1503499 {
+		t.Errorf("got %+v", got)
+	}
+}

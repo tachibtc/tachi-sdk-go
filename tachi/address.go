@@ -111,6 +111,11 @@ type AddressTransactionsOptions struct {
 	BeforeHeight int64
 	// PageSize is the max transactions to return (default 50, max 100).
 	PageSize int
+	// AfterHeight is the exclusive lower-bound block height: the scan stops
+	// there. Zero means genesis.
+	AfterHeight int64
+	// Type keeps only txs of this type (transfer, deposit, evm_call, ...).
+	Type string
 }
 
 // Transactions returns transactions involving address in descending height
@@ -127,6 +132,10 @@ func (s *AddressService) Transactions(ctx context.Context, address string, opts 
 		if opts.PageSize > 0 {
 			q.Set("page_size", strconv.Itoa(opts.PageSize))
 		}
+		if opts.AfterHeight > 0 {
+			q.Set("after_height", strconv.FormatInt(opts.AfterHeight, 10))
+		}
+		setIf(q, "type", opts.Type)
 	}
 	var out AddressTransactionsResponse
 	resp, err := s.client.get(ctx, "tachi_addressTransactions", q, &out)
@@ -140,8 +149,22 @@ func (s *AddressService) Transactions(ctx context.Context, address string, opts 
 type BalanceResponse struct {
 	// Pubkey is the normalized 32-byte x-only public key hex whose balance is reported.
 	Pubkey string `json:"pubkey"`
-	// BalanceSat is the total unspent balance in satoshis owned by Pubkey.
+	// BalanceSat is the total unspent balance in satoshis owned by Pubkey,
+	// locked VTXOs included. AvailableSat is what the owner can spend now.
 	BalanceSat int64 `json:"balance_sat"`
+	// AvailableSat is unspent, unlocked, and not already being spent by a mempool tx.
+	AvailableSat int64 `json:"available_sat"`
+	// LockedSat is unspent but escrowed (vault or bridge lock).
+	LockedSat int64 `json:"locked_sat"`
+	// PendingOutSat is unlocked balance a mempool tx is spending.
+	PendingOutSat int64 `json:"pending_out_sat"`
+	// PendingInSat is mempool outputs paying Pubkey; not yet committed.
+	PendingInSat int64 `json:"pending_in_sat"`
+	// MempoolChecked is false when the mempool could not be read in full;
+	// the pending fields are then partial.
+	MempoolChecked bool `json:"mempool_checked"`
+	// Height is the last block the node committed when it answered.
+	Height int64 `json:"height"`
 }
 
 // Balance returns the total unspent balance for address in satoshis.

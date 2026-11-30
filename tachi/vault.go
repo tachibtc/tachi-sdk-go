@@ -21,8 +21,12 @@ type VaultListItem struct {
 	State string `json:"state"`
 	// LatestStateNum is the vault's latest state number (always 0 today).
 	LatestStateNum uint64 `json:"latest_state_num"`
-	// FundingTxid is the hex L1 funding transaction id.
+	// FundingTxid is the hex L1 funding txid in internal byte order (what
+	// VaultID hashes); the reverse of explorer/bitcoind order.
 	FundingTxid string `json:"funding_txid"`
+	// FundingTxidDisplay is FundingTxid in display byte order, as
+	// Tx.DepositStatus and explorers take it. Empty on older daemons.
+	FundingTxidDisplay string `json:"funding_txid_display,omitempty"`
 	// FundingVout is the L1 funding output index.
 	FundingVout uint32 `json:"funding_vout"`
 	// Address is the bech32m P2TR vault address; the ?vault= websocket filter key.
@@ -71,6 +75,93 @@ func (s *VaultService) List(ctx context.Context, user string, page, pageSize int
 	}
 	var out ListVaultsResponse
 	resp, err := s.client.get(ctx, "tachi_listVaults", q, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// VaultResponse is returned by VaultService.Get.
+type VaultResponse struct {
+	VaultListItem
+	// LockedSat is the sum of VTXOs currently escrowed to the vault address.
+	LockedSat int64 `json:"locked_sat"`
+	// LockedCount is how many VTXOs are escrowed to the vault address.
+	LockedCount int `json:"locked_count"`
+	// Height is the last block the node committed when it answered.
+	Height int64 `json:"height"`
+}
+
+// Get returns one vault by its 64-char hex id, plus the VTXOs locked to
+// it. Reconstruction parameters are redacted as on List unless the Client
+// has a master or vault-scoped API key.
+func (s *VaultService) Get(ctx context.Context, vaultID string) (*VaultResponse, *Response, error) {
+	var out VaultResponse
+	resp, err := s.client.get(ctx, "tachi_vault", url.Values{"vault_id": {vaultID}}, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// VaultExitPath describes one way out of a vault and whether it is usable now.
+type VaultExitPath struct {
+	// Available is true only when every prerequisite was checked and holds.
+	Available bool `json:"available"`
+	// Reason explains why the path is unavailable (empty when available).
+	Reason string `json:"reason,omitempty"`
+	// Requires names who must sign the spend.
+	Requires string `json:"requires"`
+	// Threshold is the cooperative path's t in its t-of-n quorum.
+	Threshold int `json:"threshold,omitempty"`
+	// QuorumSize is the cooperative path's n.
+	QuorumSize int `json:"quorum_size,omitempty"`
+	// CSVDelayBlocks is the unilateral path's relative timelock, in L1 blocks.
+	CSVDelayBlocks uint32 `json:"csv_delay_blocks,omitempty"`
+	// BlocksRemaining is the unilateral path's L1 blocks until the timelock matures.
+	BlocksRemaining *int64 `json:"blocks_remaining,omitempty"`
+	// EstVSize is the estimated vsize of a 1-input, 1-P2TR-output spend down this leaf.
+	EstVSize int64 `json:"est_vsize,omitempty"`
+	// EstFeeSat is EstVSize at FeeRateSatVB, rounded up; nil without a bitcoind fee estimate.
+	EstFeeSat *int64 `json:"est_fee_sat,omitempty"`
+}
+
+// VaultExitsResponse is returned by VaultService.Exits.
+type VaultExitsResponse struct {
+	// VaultID is the vault queried.
+	VaultID string `json:"vault_id"`
+	// State is the vault lifecycle label.
+	State string `json:"state"`
+	// L1Checked is false when the node has no bitcoind client; both paths
+	// then report unavailable.
+	L1Checked bool `json:"l1_checked"`
+	// FundingUnspent reports whether the L1 funding output is unspent (nil when not checked).
+	FundingUnspent *bool `json:"funding_unspent,omitempty"`
+	// FundingConfirmations is the funding tx's L1 depth (nil when not checked).
+	FundingConfirmations *int64 `json:"funding_confirmations,omitempty"`
+	// LockedCount is how many VTXOs are locked to the vault; the quorum will
+	// not co-sign a cooperative exit while any are.
+	LockedCount int `json:"locked_count"`
+	// Cooperative is the user + t-of-n quorum path.
+	Cooperative VaultExitPath `json:"cooperative"`
+	// Unilateral is the user-after-CSV-delay path.
+	Unilateral VaultExitPath `json:"unilateral"`
+	// FeeRateSatVB is bitcoind's estimatesmartfee rate in sat/vB (nil without an estimate).
+	FeeRateSatVB *float64 `json:"fee_rate_sat_vb,omitempty"`
+	// FeeTargetBlocks is the confirmation target FeeRateSatVB is for.
+	FeeTargetBlocks int `json:"fee_target_blocks,omitempty"`
+	// FeeRateClamped is true when FeeRateSatVB was capped at the node's network limit.
+	FeeRateClamped bool `json:"fee_rate_clamped,omitempty"`
+	// Height is the last Tachi block the node committed when it answered.
+	Height int64 `json:"height"`
+}
+
+// Exits reports a vault's cooperative and unilateral exit paths. Requires
+// a Client created with WithAPIKey using a master or vault-scoped key;
+// without one the daemon answers 401.
+func (s *VaultService) Exits(ctx context.Context, vaultID string) (*VaultExitsResponse, *Response, error) {
+	var out VaultExitsResponse
+	resp, err := s.client.get(ctx, "tachi_vaultExits", url.Values{"vault_id": {vaultID}}, &out)
 	if err != nil {
 		return nil, resp, err
 	}

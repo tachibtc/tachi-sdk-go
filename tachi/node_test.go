@@ -2,6 +2,7 @@ package tachi
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"testing"
 )
@@ -118,5 +119,34 @@ func TestNodeService_ChainHealth_Unhealthy(t *testing.T) {
 	}
 	if got == nil || got.Status != "unhealthy" || got.Height != 42 || len(got.Problems) != 1 {
 		t.Errorf("got %+v, want decoded unhealthy body", got)
+	}
+}
+
+func TestNodeService_Info_Features(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_nodeInfo", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"chain_id":"tachi-regtest-1","latest_block_height":1938513,"features":[{"name":"script","kind":"runtime","active":true},{"name":"payment_requests","kind":"rule","active":true,"activation_height":1934800}],"evm_chain_id":1413695561}`)
+	})
+	got, _, err := ts.client.Node.Info(context.Background())
+	if err != nil {
+		t.Fatalf("Info: %v", err)
+	}
+	if got.EVMChainID != 1413695561 || len(got.Features) != 2 || got.Features[0].ActivationHeight != nil ||
+		got.Features[1].Name != "payment_requests" || *got.Features[1].ActivationHeight != 1934800 {
+		t.Errorf("got %+v", got)
+	}
+}
+
+func TestNodeService_SettlementInfo(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_settlementInfo", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"address":"bcrt1pjzhj","latest_settled_epoch":1938485,"latest_txid":"7f8d","latest_closed_epoch":1938510,"lag_epochs":25,"balance_sat":999849718,"anchors_left":199969,"height":1938513}`)
+	})
+	got, _, err := ts.client.Node.SettlementInfo(context.Background())
+	if err != nil {
+		t.Fatalf("SettlementInfo: %v", err)
+	}
+	if got.Address != "bcrt1pjzhj" || *got.LatestSettledEpoch != 1938485 || *got.LagEpochs != 25 || *got.AnchorsLeft != 199969 {
+		t.Errorf("got %+v", got)
 	}
 }

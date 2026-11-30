@@ -31,6 +31,35 @@ type GetEpochResponse struct {
 	// L1SettlementTxID is the hex-encoded Bitcoin L1 transaction that settled
 	// this epoch's Verkle root; empty until the epoch is L1-settled.
 	L1SettlementTxID string `json:"l1_settlement_txid,omitempty"`
+	// Size is the total encoded size in bytes of the epoch's transactions;
+	// nil for epochs closed before it was recorded.
+	Size *int64 `json:"size"`
+	// Fees summarizes the fees paid by the epoch's fee-paying txs; nil for
+	// epochs closed before it was recorded.
+	Fees *EpochFees `json:"fees"`
+	// Proposer is the hex CometBFT address of the validator that proposed
+	// the block closing this epoch; nil for epochs closed before it was recorded.
+	Proposer *string `json:"proposer"`
+}
+
+// EpochFees is an epoch's fee summary in sats (nearest-rank percentiles).
+// Only txs with an enforced fee (spends and EVM txs) are counted; all
+// fields are zero when there are none.
+type EpochFees struct {
+	// Count is the number of fee-paying txs summarized.
+	Count int `json:"count"`
+	// Total is the sum of every tx fee.
+	Total int64 `json:"total"`
+	// Min is the lowest tx fee.
+	Min int64 `json:"min"`
+	// Avg is Total divided by Count, rounded down.
+	Avg int64 `json:"avg"`
+	// Median is the 50th percentile tx fee.
+	Median int64 `json:"median"`
+	// P90 is the 90th percentile tx fee.
+	P90 int64 `json:"p90"`
+	// Max is the highest tx fee.
+	Max int64 `json:"max"`
 }
 
 // Get returns a Tachi-decoded view of the epoch with the given sequential
