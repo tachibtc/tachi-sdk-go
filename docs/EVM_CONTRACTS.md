@@ -281,7 +281,7 @@ func (w *wallet) sendEvmTx(ctx context.Context, c *tachi.Client, to *common.Addr
 ```
 
 1. **Fee**: the gas limit times the gas price, in sats. It is set aside; what isn't used comes back as a refund.
-2. **Nonce**: `c.EVM.Account(pubkey).Nonce` is the number this transaction must use. Don't use `NextNonce` from `c.Address.Nonce` for EVM transactions: it is one too high.
+2. **Nonce**: `c.EVM.Account(pubkey).Nonce` is the number this transaction must use. `c.Address.Nonce(...).Nonce` gives the same number. Don't use the deprecated `NextNonce`: older daemons report it one too high. To send several transactions before the first commits, count up from this nonce locally (the daemon queues up to 64 ahead), paying each one's gas from different VTXOs.
 3. **Sign**: a BIP-340 Schnorr signature over `tx.sigHash()`.
 4. **Broadcast**: `code: 0` only means the network **accepted** it. Whether it **succeeded** is in the receipt.
 
@@ -536,7 +536,7 @@ For signet, use `signet.tachibtcscan.com`. The explorer is great for learning; u
 | **Contract size** | Init code is at most 49,152 bytes. Deployed code is at most 24,576 bytes. |
 | **EVM version** | Compile with `--evm-version cancun`. |
 | **No native BTC inside contracts (yet)** | `msg.value` must be 0. Any `payable` call that sends value fails. Tokens like ERC-20 work fine, because their balances live in contract storage. |
-| **Nonce** | Use `c.EVM.Account(ctx, pubkeyHex).Nonce`. Don't use `NextNonce` from `c.Address.Nonce`; it is one too high for EVM transactions. |
+| **Nonce** | Use `c.EVM.Account(ctx, pubkeyHex).Nonce`. Don't use the deprecated `NextNonce` from `c.Address.Nonce`; older daemons report it one too high. |
 | **Chain ID** | `0x54434849` ("TCHI"). You need it for EIP-712 signatures. |
 | **Refund** | Unused gas comes back as a refund VTXO. The receipt's `RefundSats` and `RefundVTXOID` describe it. |
 | **Rate limit** | `c.EVM.Call` is rate-limited per IP. Don't call it in a tight loop. |

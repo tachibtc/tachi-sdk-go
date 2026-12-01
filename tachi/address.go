@@ -17,7 +17,7 @@ type AddressResponse struct {
 	Pubkey string `json:"pubkey"`
 	// BalanceSat is the total unspent balance in satoshis summed across the address's VTXOs.
 	BalanceSat int64 `json:"balance_sat"`
-	// Nonce is the last used transaction nonce for the address; the next tx should use Nonce+1.
+	// Nonce is the next expected nonce: the one the address's next EVM tx must carry.
 	Nonce uint64 `json:"nonce"`
 	// VTXOCount is the number of unspent VTXOs owned by the address.
 	VTXOCount int `json:"vtxo_count"`
@@ -186,14 +186,19 @@ func (s *AddressService) Balance(ctx context.Context, address string) (*BalanceR
 type NonceResponse struct {
 	// Address is the normalized public key hex the nonce was looked up for.
 	Address string `json:"address"`
-	// Nonce is the last used transaction nonce for Address.
+	// Nonce is the next expected nonce: sign the next EVM tx (TxDeploy/TxCall)
+	// from Address with it. A key that has never sent an EVM tx reports 0.
 	Nonce uint64 `json:"nonce"`
-	// NextNonce is the nonce the next transaction from Address should use (Nonce+1).
+	// NextNonce is the same value as Nonce.
+	//
+	// Deprecated: use Nonce. Daemons before tachibtc/daemon#162 report
+	// Nonce+1 here, one too high to sign with.
 	NextNonce uint64 `json:"next_nonce"`
 }
 
-// Nonce returns the last used nonce for address; the next transaction
-// should use NextNonce.
+// Nonce returns the next expected nonce for address: the one its next EVM tx
+// must carry. Only EVM txs are nonce-checked; other tx types sign a nonce the
+// daemon never checks, since spending their VTXO inputs blocks replays.
 func (s *AddressService) Nonce(ctx context.Context, address string) (*NonceResponse, *Response, error) {
 	var out NonceResponse
 	resp, err := s.client.get(ctx, "tachi_nonce", url.Values{"address": {address}}, &out)

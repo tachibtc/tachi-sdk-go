@@ -133,14 +133,14 @@ func TestAddressService_Nonce(t *testing.T) {
 	ts := setup(t)
 	ts.mux.HandleFunc("/tachi_nonce", func(w http.ResponseWriter, r *http.Request) {
 		testQueryParam(t, r, "address", "abcd")
-		writeJSON(t, w, NonceResponse{Address: "abcd", Nonce: 5, NextNonce: 6})
+		writeJSON(t, w, NonceResponse{Address: "abcd", Nonce: 5, NextNonce: 5})
 	})
 	got, _, err := ts.client.Address.Nonce(context.Background(), "abcd")
 	if err != nil {
 		t.Fatalf("Nonce: %v", err)
 	}
-	if got.NextNonce != 6 {
-		t.Errorf("NextNonce = %d, want 6", got.NextNonce)
+	if got.Nonce != 5 || got.NextNonce != 5 {
+		t.Errorf("Nonce, NextNonce = %d, %d, want 5, 5", got.Nonce, got.NextNonce)
 	}
 }
 
