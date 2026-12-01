@@ -585,8 +585,8 @@ c.PaymentRequest.Get(ctx, id string) (*PaymentRequestResponse, *Response, error)
 c.PaymentRequest.List(ctx, payee string, opts *ListPaymentRequestsOptions) (*ListPaymentRequestsResponse, *Response, error)
 ```
 
-- **`Get`** — `GET /tachi_paymentRequest?id=`. One request by ID (the hash of its `payment_request` tx): `{RequestID, Payee, Amount, ExpiryHeight, Memo, CreatedHeight, Status, ClosedHeight, PaidTx, Payer, PaidAmount}`. `Status` is `open`, `paid`, `cancelled` or `expired` as of the next block. `Memo` is untrusted user data. 404 if unknown.
-- **`List`** — `GET /tachi_listPaymentRequests?payee=`. A payee's requests, oldest first, with `Total`. Paginated by `opts.Limit` (default 50, max 500) and `opts.Offset`; `opts` may be nil.
+- **`Get`** — `GET /tachi_paymentRequest?id=`. One request by ID (the hash of its `payment_request` tx): `{RequestID, Payee, Amount, ExpiryHeight, Memo, CreatedHeight, Status, ClosedHeight, PaidTx, Payer, PaidAmount}`. `Status` is `open`, `paid`, `cancelled` or `expired` as of the next block. `Memo` is untrusted user data. Anyone can pay an open request, so check `Payer` if it must be a specific payer. 404 if unknown.
+- **`List`** — `GET /tachi_listPaymentRequests?payee=`. A payee's requests, oldest first, with `Total` (a lower bound when `TotalCapped`). Paginated by `opts.Limit` (default 50, max 500) and `opts.Offset`; `opts` may be nil.
 
 ```go
 reqs, _, err := c.PaymentRequest.List(ctx, payeePubkey, nil)

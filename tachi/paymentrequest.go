@@ -29,7 +29,8 @@ type PaymentRequestResponse struct {
 	ClosedHeight int64 `json:"closed_height,omitempty"`
 	// PaidTx is the hash of the tx that paid it.
 	PaidTx string `json:"paid_tx,omitempty"`
-	// Payer is the x-only pubkey that paid it.
+	// Payer is the x-only pubkey that paid it. Anyone can pay an open request, so a
+	// payee that needs a specific payer must check this.
 	Payer string `json:"payer,omitempty"`
 	// PaidAmount is what the paying tx sent the payee, in sats.
 	PaidAmount int64 `json:"paid_amount,omitempty"`
@@ -39,8 +40,12 @@ type PaymentRequestResponse struct {
 type ListPaymentRequestsResponse struct {
 	// PaymentRequests is the page of requests, oldest first.
 	PaymentRequests []PaymentRequestResponse `json:"payment_requests"`
-	// Total is how many requests the payee has opened.
+	// Total is how many requests the payee has opened. The daemon counts at
+	// most 1,000 (or to the end of the page, whichever is later); when more
+	// remain, TotalCapped is true and Total is a lower bound.
 	Total int `json:"total"`
+	// TotalCapped is true when Total stopped counting before the end.
+	TotalCapped bool `json:"total_capped"`
 }
 
 // ListPaymentRequestsOptions configures PaymentRequestService.List.

@@ -28,13 +28,13 @@ func TestPaymentRequestService_List(t *testing.T) {
 		testQueryParam(t, r, "payee", "e7ab")
 		testQueryParam(t, r, "limit", "2")
 		testQueryParam(t, r, "offset", "4")
-		_, _ = io.WriteString(w, `{"payment_requests":[{"request_id":"f91a","payee":"e7ab","amount":300,"status":"cancelled","closed_height":1934896}],"total":5}`)
+		_, _ = io.WriteString(w, `{"payment_requests":[{"request_id":"f91a","payee":"e7ab","amount":300,"status":"cancelled","closed_height":1934896}],"total":1000,"total_capped":true}`)
 	})
 	got, _, err := ts.client.PaymentRequest.List(context.Background(), "e7ab", &ListPaymentRequestsOptions{Limit: 2, Offset: 4})
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
-	if got.Total != 5 || len(got.PaymentRequests) != 1 || got.PaymentRequests[0].Status != "cancelled" {
+	if got.Total != 1000 || !got.TotalCapped || len(got.PaymentRequests) != 1 || got.PaymentRequests[0].Status != "cancelled" {
 		t.Errorf("got %+v", got)
 	}
 }
