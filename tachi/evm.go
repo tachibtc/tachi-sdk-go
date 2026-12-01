@@ -181,7 +181,8 @@ type EVMStorageResponse struct {
 
 // Call runs calldata against committed state without committing anything,
 // like eth_call. Leave req.To empty to simulate a deploy and read its gas.
-// The daemon rate-limits this endpoint per IP (429 *ErrorResponse).
+// The daemon rate-limits this endpoint to 100/s per IP, burst 1,500
+// (429 *ErrorResponse); a client API key uses its own budget instead.
 func (s *EVMService) Call(ctx context.Context, req *EVMCallRequest) (*EVMCallResponse, *Response, error) {
 	var out EVMCallResponse
 	resp, err := s.client.post(ctx, "tachi_evmCall", req, &out)
