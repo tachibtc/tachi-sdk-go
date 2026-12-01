@@ -2,7 +2,10 @@ package tachi
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/url"
+	"strconv"
 )
 
 // EVMService groups the read-only EVM endpoints: eth_call-style
@@ -87,6 +90,8 @@ type EVMExecution struct {
 type TxEVM struct {
 	// From is the sender's EVM address, derived from the tx pubkey.
 	From string `json:"from"`
+	// BitcoinAddress is the sender's P2TR address on the node's network.
+	BitcoinAddress string `json:"bitcoin_address,omitempty"`
 	// To is the called contract; TxCall only.
 	To string `json:"to,omitempty"`
 	// ContractAddress is the deployed contract; TxDeploy only. From the
@@ -126,6 +131,8 @@ type EVMReceiptResponse struct {
 	BlockTime int64 `json:"block_time"`
 	// From is the sender's EVM address.
 	From string `json:"from"`
+	// BitcoinAddress is the sender's P2TR address on the node's network.
+	BitcoinAddress string `json:"bitcoin_address,omitempty"`
 	// To is the called contract; TxCall only.
 	To string `json:"to,omitempty"`
 	// ContractAddress is the deployed contract; TxDeploy only.
@@ -222,6 +229,90 @@ func (s *EVMService) Account(ctx context.Context, address string) (*EVMAccountRe
 func (s *EVMService) Storage(ctx context.Context, address, slot string) (*EVMStorageResponse, *Response, error) {
 	var out EVMStorageResponse
 	resp, err := s.client.get(ctx, "tachi_evmStorage", url.Values{"address": {address}, "slot": {slot}}, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// EVMPubkeyResponse is returned by EVMService.Pubkey.
+type EVMPubkeyResponse struct {
+	// Address is the EVM address looked up.
+	Address string `json:"address"`
+	// Pubkey is the key the address derives from, as it was seen on chain.
+	Pubkey string `json:"pubkey"`
+	// BitcoinAddress is the P2TR address of the key's x-only form.
+	BitcoinAddress string `json:"bitcoin_address"`
+}
+
+// Pubkey resolves an EVM address back to the Bitcoin key it derives from.
+// Only addresses that signed a tx or owned a VTXO are known; others are a
+// 404 *ErrorResponse, which does not mean the address never appeared on chain.
+func (s *EVMService) Pubkey(ctx context.Context, address string) (*EVMPubkeyResponse, *Response, error) {
+	var out EVMPubkeyResponse
+	resp, err := s.client.get(ctx, "tachi_evmPubkey", url.Values{"address": {address}}, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// EVMLogsFilter configures EVMService.Logs.
+type EVMLogsFilter struct {
+	// FromHeight is the first height scanned (required).
+	FromHeight int64
+	// ToHeight is the last height scanned; 0 means the tip. The range is
+	// capped at 2,000 blocks.
+	ToHeight int64
+	// Address limits logs to one contract (0x hex).
+	Address string
+	// Topics filters topic0..topic3 (32-byte hex); an empty string matches
+	// anything at that position. More than 4 entries is an error.
+	Topics []string
+}
+
+// EVMLogItem is one log matched by EVMService.Logs.
+type EVMLogItem struct {
+	EVMLog
+	// TxHash is the emitting tx's hash.
+	TxHash string `json:"tx_hash"`
+	// Height is the emitting tx's block height.
+	Height int64 `json:"height"`
+	// TxIndex is the emitting tx's position in its block.
+	TxIndex uint32 `json:"tx_index"`
+}
+
+// EVMLogsResponse is returned by EVMService.Logs.
+type EVMLogsResponse struct {
+	// Logs are the matched logs, in chain order.
+	Logs []EVMLogItem `json:"logs"`
+	// ScannedTo is the last height fully scanned.
+	ScannedTo int64 `json:"scanned_to"`
+	// Truncated is true when the scan stopped before ToHeight; call again
+	// with FromHeight = ScannedTo + 1.
+	Truncated bool `json:"truncated"`
+}
+
+// Logs returns logs emitted by committed SatVM txs in a height range,
+// like eth_getLogs. The daemon runs at most 4 scans at once (429
+// *ErrorResponse when busy) and reads at most 500 EVM txs per scan.
+func (s *EVMService) Logs(ctx context.Context, f *EVMLogsFilter) (*EVMLogsResponse, *Response, error) {
+	if f == nil || f.FromHeight <= 0 {
+		return nil, nil, errors.New("tachi: EVM.Logs needs a filter with FromHeight >= 1")
+	}
+	if len(f.Topics) > 4 {
+		return nil, nil, fmt.Errorf("tachi: EVM.Logs takes at most 4 topics, got %d", len(f.Topics))
+	}
+	q := url.Values{"from_height": {strconv.FormatInt(f.FromHeight, 10)}}
+	if f.ToHeight > 0 {
+		q.Set("to_height", strconv.FormatInt(f.ToHeight, 10))
+	}
+	setIf(q, "address", f.Address)
+	for i, t := range f.Topics {
+		setIf(q, "topic"+strconv.Itoa(i), t)
+	}
+	var out EVMLogsResponse
+	resp, err := s.client.get(ctx, "tachi_evmLogs", q, &out)
 	if err != nil {
 		return nil, resp, err
 	}

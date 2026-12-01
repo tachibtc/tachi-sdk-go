@@ -2,6 +2,7 @@ package tachi
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"testing"
 )
@@ -155,5 +156,32 @@ func TestAddressService_Mempool(t *testing.T) {
 	}
 	if got.Pubkey != "abcd" {
 		t.Errorf("Pubkey = %q, want abcd", got.Pubkey)
+	}
+}
+
+func TestAddressService_Transactions_TypeAfterHeight(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_addressTransactions", func(w http.ResponseWriter, r *http.Request) {
+		testQueryParam(t, r, "type", "payment_request")
+		testQueryParam(t, r, "after_height", "1934000")
+		writeJSON(t, w, AddressTransactionsResponse{Pubkey: "e7ab"})
+	})
+	_, _, err := ts.client.Address.Transactions(context.Background(), "e7ab", &AddressTransactionsOptions{Type: "payment_request", AfterHeight: 1934000})
+	if err != nil {
+		t.Fatalf("Transactions: %v", err)
+	}
+}
+
+func TestAddressService_Balance_Split(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_balance", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"pubkey":"e7ab","balance_sat":1342,"available_sat":1000,"locked_sat":300,"pending_out_sat":42,"pending_in_sat":5,"mempool_checked":true,"height":1938515}`)
+	})
+	got, _, err := ts.client.Address.Balance(context.Background(), "e7ab")
+	if err != nil {
+		t.Fatalf("Balance: %v", err)
+	}
+	if got.AvailableSat != 1000 || got.LockedSat != 300 || got.PendingOutSat != 42 || got.PendingInSat != 5 || !got.MempoolChecked || got.Height != 1938515 {
+		t.Errorf("got %+v", got)
 	}
 }

@@ -59,6 +59,46 @@ type NodeInfoResponse struct {
 	EpochBlocks int64 `json:"epoch_blocks"`
 	// Peers is the count of currently connected p2p peers.
 	Peers int `json:"peers"`
+	// Features lists the execution runtimes and gated tx families this
+	// chain has, and whether each is active at LatestBlockHeight.
+	Features []FeatureInfo `json:"features"`
+	// EVMChainID is the SatVM EVM chain id (EIP-155), for signing EVM txs.
+	EVMChainID uint64 `json:"evm_chain_id"`
+}
+
+// FeatureInfo is one entry of NodeInfoResponse.Features.
+type FeatureInfo struct {
+	// Name is "script", "evm", "withdraw_lock", "lock_consent",
+	// "vault_close" or "payment_requests".
+	Name string `json:"name"`
+	// Kind is "runtime" or "rule" (a consensus rule change).
+	Kind string `json:"kind"`
+	// Active reports whether the feature applies at LatestBlockHeight.
+	Active bool `json:"active"`
+	// ActivationHeight is the first height the feature applies; nil when
+	// it is not scheduled on this chain.
+	ActivationHeight *int64 `json:"activation_height,omitempty"`
+}
+
+// SettlementInfoResponse is returned by NodeService.SettlementInfo.
+type SettlementInfoResponse struct {
+	// Address is the quorum-controlled L1 output that pays for epoch anchors.
+	Address string `json:"address"`
+	// LatestSettledEpoch is the newest epoch the node has seen anchored on L1 (nil before the first).
+	LatestSettledEpoch *uint32 `json:"latest_settled_epoch,omitempty"`
+	// LatestTxid is the L1 anchor tx of LatestSettledEpoch.
+	LatestTxid string `json:"latest_txid,omitempty"`
+	// LatestClosedEpoch is the newest closed epoch.
+	LatestClosedEpoch *uint32 `json:"latest_closed_epoch,omitempty"`
+	// LagEpochs is how many epochs settlement trails LatestClosedEpoch.
+	LagEpochs *uint32 `json:"lag_epochs,omitempty"`
+	// BalanceSat is the settlement output the next anchor spends; nil before
+	// the first anchor or without bitcoind, 0 when spent and not yet replaced.
+	BalanceSat *int64 `json:"balance_sat,omitempty"`
+	// AnchorsLeft is how many anchors BalanceSat pays for at the fee cap.
+	AnchorsLeft *int64 `json:"anchors_left,omitempty"`
+	// Height is the last block the node committed when it answered.
+	Height int64 `json:"height"`
 }
 
 // CometRPCResponse is the raw JSON-RPC 2.0 envelope CometBFT wraps every
@@ -106,6 +146,18 @@ func (s *NodeService) ChainHealth(ctx context.Context) (*ChainHealthResponse, *R
 func (s *NodeService) Info(ctx context.Context) (*NodeInfoResponse, *Response, error) {
 	var out NodeInfoResponse
 	resp, err := s.client.get(ctx, "tachi_nodeInfo", nil, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// SettlementInfo returns the L1 settlement address, the newest epoch the
+// node has seen anchored on Bitcoin, the settlement lag, and the anchor
+// budget left.
+func (s *NodeService) SettlementInfo(ctx context.Context) (*SettlementInfoResponse, *Response, error) {
+	var out SettlementInfoResponse
+	resp, err := s.client.get(ctx, "tachi_settlementInfo", nil, &out)
 	if err != nil {
 		return nil, resp, err
 	}

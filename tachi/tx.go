@@ -3,6 +3,7 @@ package tachi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 )
@@ -21,7 +22,8 @@ type GetTransactionResponse struct {
 	// Type is transfer/deposit/withdraw/lock/unlock/vault_open/
 	// vault_state_advance/vault_close/vault_breach/evm_deploy/evm_call/
 	// bridge_route_register/bridge_lock/bridge_settle/bridge_refund/
-	// bridge_redeem/unknown.
+	// bridge_redeem/payment_request/payment_request_pay/
+	// payment_request_cancel/unknown.
 	Type string `json:"type"`
 	// State is committed/pending/failed.
 	State string `json:"state"`
@@ -92,7 +94,8 @@ type TxDecodeResponse struct {
 	// Type is transfer/deposit/withdraw/lock/unlock/vault_open/
 	// vault_state_advance/vault_close/vault_breach/evm_deploy/evm_call/
 	// bridge_route_register/bridge_lock/bridge_settle/bridge_refund/
-	// bridge_redeem/unknown.
+	// bridge_redeem/payment_request/payment_request_pay/
+	// payment_request_cancel/unknown.
 	Type string `json:"type"`
 	// Version is the TachiTx protocol version byte.
 	Version uint8 `json:"version"`
@@ -114,6 +117,20 @@ type TxDecodeResponse struct {
 	Vout []TxVout `json:"vout"`
 	// PubKey is the hex-encoded signer public key authorizing the transaction.
 	PubKey string `json:"pubkey"`
+	// PSBTBytes is the length of the optional PSBT payload (0 when absent).
+	// With VaultPayloadBytes, it lets a verifier require a plain ledger
+	// transfer or EVM tx to carry neither payload.
+	PSBTBytes int `json:"psbt_bytes"`
+	// VaultPayloadBytes is the length of the optional vault payload (0 when absent).
+	VaultPayloadBytes int `json:"vault_payload_bytes"`
+	// EVMTo is the target contract of an evm_call (empty for a deploy and non-EVM txs).
+	EVMTo string `json:"evm_to,omitempty"`
+	// EVMData is the calldata or init code of an evm_call/evm_deploy, 0x hex.
+	EVMData string `json:"evm_data,omitempty"`
+	// GasLimit is the EVM gas limit; evm_deploy/evm_call only.
+	GasLimit uint64 `json:"gas_limit,omitempty"`
+	// GasPrice is the EVM gas price in millisats per gas; evm_deploy/evm_call only.
+	GasPrice uint64 `json:"gas_price,omitempty"`
 }
 
 // TxValidateResponse is returned by TxService.Validate.
@@ -142,6 +159,33 @@ type FeeEstimateResponse struct {
 	AvgFeeSat int64 `json:"avg_fee_sat"`
 	// RecommendedFeeSat is the suggested fee to use for a new transaction, derived from recent activity.
 	RecommendedFeeSat int64 `json:"recommended_fee_sat"`
+	// Type echoes FeeEstimateOptions.Type: the averages then cover only txs of that type.
+	Type string `json:"type,omitempty"`
+	// SampleSize is how many txs the average was taken over (0: no recent
+	// txs, so AvgFeeSat is 0 and RecommendedFeeSat falls back to the floor).
+	SampleSize int `json:"sample_size"`
+	// FromHeight is the lowest block height scanned.
+	FromHeight int64 `json:"from_height"`
+	// ToHeight is the highest block height scanned.
+	ToHeight int64 `json:"to_height"`
+	// IsEstimate is always true: recent fees do not bind the next block.
+	IsEstimate bool `json:"is_estimate"`
+	// GasFeeSat is the exact gas cost of FeeEstimateOptions.Gas units at
+	// MinGasPrice; nil unless Gas was set.
+	GasFeeSat *int64 `json:"gas_fee_sat,omitempty"`
+	// MinGasPrice is the protocol floor gas price, in millisats per gas.
+	MinGasPrice uint64 `json:"min_gas_price"`
+	// GasPriceUnit is how many gas-price units make one sat.
+	GasPriceUnit uint64 `json:"gas_price_unit"`
+}
+
+// FeeEstimateOptions configures TxService.FeeEstimate.
+type FeeEstimateOptions struct {
+	// Type limits the averages to one tx type (transfer, deposit, evm_call, ...).
+	Type string
+	// Gas prices this many EVM gas units (e.g. EVMCallResponse.GasUsed)
+	// into FeeEstimateResponse.GasFeeSat. 0 omits it.
+	Gas uint64
 }
 
 // TxOptions configures TxService.Get's optional proof attachments.
@@ -289,10 +333,165 @@ func (s *TxService) BroadcastAsync(ctx context.Context, hexTx string) (*CometRPC
 }
 
 // FeeEstimate returns the minimum, average, and recommended transaction
-// fee based on recent confirmed transactions.
+// fee based on recent confirmed transactions. Use FeeEstimateWithOptions
+// to price a specific tx type or EVM gas amount.
 func (s *TxService) FeeEstimate(ctx context.Context) (*FeeEstimateResponse, *Response, error) {
+	return s.FeeEstimateWithOptions(ctx, nil)
+}
+
+// FeeEstimateWithOptions is FeeEstimate with ?type= and ?gas=. opts may be nil.
+func (s *TxService) FeeEstimateWithOptions(ctx context.Context, opts *FeeEstimateOptions) (*FeeEstimateResponse, *Response, error) {
+	q := url.Values{}
+	if opts != nil {
+		setIf(q, "type", opts.Type)
+		if opts.Gas > 0 {
+			q.Set("gas", strconv.FormatUint(opts.Gas, 10))
+		}
+	}
 	var out FeeEstimateResponse
-	resp, err := s.client.get(ctx, "tachi_feeEstimate", nil, &out)
+	resp, err := s.client.get(ctx, "tachi_feeEstimate", q, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// TxStatusResponse is returned by TxService.Status.
+type TxStatusResponse struct {
+	// TxHash is the hex tx hash that was looked up.
+	TxHash string `json:"tx_hash"`
+	// Finality is one of not_found, mempool, failed, committed,
+	// epoch_closed, l1_anchored (weakest first).
+	Finality string `json:"finality"`
+	// Code is the ABCI execution code once in a block.
+	Code *uint32 `json:"code,omitempty"`
+	// Log is the ABCI execution log once in a block.
+	Log string `json:"log,omitempty"`
+	// BlockHeight is the committing block height.
+	BlockHeight *int64 `json:"block_height,omitempty"`
+	// BlockTime is the committing block time, unix seconds.
+	BlockTime *int64 `json:"block_time,omitempty"`
+	// Epoch is the committing epoch.
+	Epoch *uint32 `json:"epoch,omitempty"`
+	// EpochRoot is the epoch's Verkle root once closed.
+	EpochRoot string `json:"epoch_root,omitempty"`
+	// L1SettlementTxid is the Bitcoin anchor tx once l1_anchored.
+	L1SettlementTxid string `json:"l1_settlement_txid,omitempty"`
+	// SettledByEpoch is the anchored epoch that settles this tx: its own,
+	// or a later one whose root commits to it through the RIP chain.
+	SettledByEpoch *uint32 `json:"settled_by_epoch,omitempty"`
+	// Height is the last block the node committed when it answered.
+	Height int64 `json:"height"`
+}
+
+// Status reports how far a tx has progressed toward L1 settlement. An
+// unknown hash is Finality "not_found", not an error.
+func (s *TxService) Status(ctx context.Context, hash string) (*TxStatusResponse, *Response, error) {
+	var out TxStatusResponse
+	resp, err := s.client.get(ctx, "tachi_txStatus", url.Values{"hash": {hash}}, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// WithdrawResponse is returned by TxService.Withdraw.
+type WithdrawResponse struct {
+	// TxHash is the TxWithdraw hash.
+	TxHash string `json:"tx_hash"`
+	// Status is "pending" (locked, awaiting the L1 payout) or "settled".
+	Status string `json:"status"`
+	// AmountSat is the amount being paid out on L1.
+	AmountSat int64 `json:"amount_sat"`
+	// DestScript is the hex L1 scriptPubKey being paid.
+	DestScript string `json:"dest_script"`
+	// RecordedHeight is the Tachi block that accepted the withdraw.
+	RecordedHeight int64 `json:"recorded_height"`
+	// Height is the last block the node committed when it answered.
+	Height int64 `json:"height"`
+}
+
+// Withdraw returns the L1 payout record a committed TxWithdraw created.
+// An unknown hash is a 404 *ErrorResponse.
+func (s *TxService) Withdraw(ctx context.Context, txHash string) (*WithdrawResponse, *Response, error) {
+	var out WithdrawResponse
+	resp, err := s.client.get(ctx, "tachi_withdraw", url.Values{"tx_hash": {txHash}}, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// DepositStatusResponse is returned by TxService.DepositStatus.
+type DepositStatusResponse struct {
+	// Txid is the Bitcoin txid queried (display byte order).
+	Txid string `json:"txid"`
+	// Vout is the output index queried.
+	Vout uint32 `json:"vout"`
+	// Status is one of claimed, vault_funding, claimable, confirming,
+	// l1_mempool, l1_not_found, unclaimed (L1 not checked).
+	Status string `json:"status"`
+	// Claimed is true once a committed TxDeposit credited the outpoint.
+	Claimed bool `json:"claimed"`
+	// FundsVault is the vault id this outpoint funds (status vault_funding).
+	FundsVault string `json:"funds_vault,omitempty"`
+	// MinConfirmations is the node's consensus confirmation rule for deposits.
+	MinConfirmations int64 `json:"min_confirmations"`
+	// Confirmations is bitcoind's depth for the tx; nil when not checked.
+	Confirmations *int64 `json:"confirmations,omitempty"`
+	// AmountSat is the L1 output value; nil when not checked.
+	AmountSat *int64 `json:"amount_sat,omitempty"`
+	// Height is the last Tachi block the node committed when it answered.
+	Height int64 `json:"height"`
+}
+
+// DepositStatus reports whether a Bitcoin outpoint was credited by a
+// TxDeposit and, if not, whether it is deep enough to claim. txid is in
+// display byte order (as block explorers show it).
+func (s *TxService) DepositStatus(ctx context.Context, txid string, vout uint32) (*DepositStatusResponse, *Response, error) {
+	q := url.Values{"txid": {txid}, "vout": {strconv.FormatUint(uint64(vout), 10)}}
+	var out DepositStatusResponse
+	resp, err := s.client.get(ctx, "tachi_depositStatus", q, &out)
+	if err != nil {
+		return nil, resp, err
+	}
+	return &out, resp, nil
+}
+
+// ProofVerifyResponse is returned by TxService.VerifyProof.
+type ProofVerifyResponse struct {
+	// Valid is true only when the proof verifies against the node's root
+	// for FinalEpoch.
+	Valid bool `json:"valid"`
+	// Reason explains a false Valid.
+	Reason string `json:"reason,omitempty"`
+	// VTXOID is the VTXO whose spend the proof covers.
+	VTXOID string `json:"vtxo_id"`
+	// OriginEpoch is the epoch the HAT was inserted into.
+	OriginEpoch uint32 `json:"origin_epoch"`
+	// FinalEpoch is the epoch the proof chains up to.
+	FinalEpoch uint32 `json:"final_epoch"`
+	// FinalEpochRoot is the node's own root the proof was checked against.
+	FinalEpochRoot string `json:"final_epoch_root,omitempty"`
+	// L1SettlementTxid is set when FinalEpoch's root is settled on Bitcoin.
+	L1SettlementTxid string `json:"l1_settlement_txid,omitempty"`
+	// Verified states exactly what a valid proof establishes.
+	Verified string `json:"verified"`
+}
+
+// VerifyProof checks a RIP proof (GetTransactionResponse.RIP, as returned
+// by Get with TxOptions.RIP) against the node's root for its final epoch.
+// An invalid proof is Valid=false with a Reason, not an error. The root is
+// the node's local record, so cross-check another node for high-value use.
+func (s *TxService) VerifyProof(ctx context.Context, rip json.RawMessage) (*ProofVerifyResponse, *Response, error) {
+	if len(rip) == 0 {
+		return nil, nil, errors.New("tachi: Tx.VerifyProof needs a RIP proof; call Tx.Get with TxOptions{RIP: true}")
+	}
+	body := struct {
+		RIP json.RawMessage `json:"rip"`
+	}{RIP: rip}
+	var out ProofVerifyResponse
+	resp, err := s.client.post(ctx, "tachi_proofVerify", body, &out)
 	if err != nil {
 		return nil, resp, err
 	}

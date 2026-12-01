@@ -44,7 +44,8 @@ type WSTxAlert struct {
 	// TxHash is the hex-encoded hash of the matching transaction.
 	TxHash string `json:"tx_hash"`
 	// Type is transfer/deposit/withdraw/lock/unlock/vault_open/
-	// vault_state_advance/vault_close/vault_breach/unknown.
+	// vault_state_advance/vault_close/vault_breach/evm_deploy/evm_call/
+	// bridge_*/payment_request/payment_request_pay/payment_request_cancel/unknown.
 	Type string `json:"type"`
 	// State is "pending" (seen via CheckTx) or "committed".
 	State string `json:"state"`

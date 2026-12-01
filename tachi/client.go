@@ -26,6 +26,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -99,8 +100,10 @@ type Client struct {
 	Bitcoin *BitcoinService
 	// Sign wraps the cooperative-refund threshold-signing ceremony.
 	Sign *SignService
-	// EVM groups the read-only EVM endpoints: call simulation, code, receipts, accounts, and storage.
+	// EVM groups the read-only EVM endpoints: call simulation, code, receipts, accounts, storage, logs, and pubkey lookup.
 	EVM *EVMService
+	// PaymentRequest groups the on-chain payment request lookups.
+	PaymentRequest *PaymentRequestService
 	// Watchtower groups the vault watchtower's status and breach-receipt endpoints.
 	Watchtower *WatchtowerService
 	// WS opens live websocket subscriptions for chain alerts.
@@ -185,6 +188,7 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 	c.Bitcoin = (*BitcoinService)(&c.common)
 	c.Sign = (*SignService)(&c.common)
 	c.EVM = (*EVMService)(&c.common)
+	c.PaymentRequest = (*PaymentRequestService)(&c.common)
 	c.Watchtower = (*WatchtowerService)(&c.common)
 	c.WS = (*WSService)(&c.common)
 	return c, nil
@@ -236,6 +240,9 @@ func (c *Client) NewRequest(method, path string, query url.Values, body interfac
 type Response struct {
 	// Response is the raw HTTP response the service method received.
 	*http.Response
+	// TachiHeight is the daemon's X-Tachi-Height header: the last block the
+	// answering node had committed. 0 when the header is absent.
+	TachiHeight int64
 }
 
 // Do sends req and, on a 2xx response, JSON-decodes the body into v (which
@@ -257,6 +264,12 @@ func (c *Client) Do(ctx context.Context, req *http.Request, v interface{}) (*Res
 	defer resp.Body.Close()
 
 	response := &Response{Response: resp}
+	if h := resp.Header.Get("X-Tachi-Height"); h != "" {
+		// ParseInt returns MaxInt64 with ErrRange on overflow; only a clean parse counts.
+		if n, err := strconv.ParseInt(h, 10, 64); err == nil {
+			response.TachiHeight = n
+		}
+	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
