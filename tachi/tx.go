@@ -3,6 +3,7 @@ package tachi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strconv"
 )
@@ -116,9 +117,9 @@ type TxDecodeResponse struct {
 	Vout []TxVout `json:"vout"`
 	// PubKey is the hex-encoded signer public key authorizing the transaction.
 	PubKey string `json:"pubkey"`
-	// PSBTBytes and VaultPayloadBytes are the lengths of the optional PSBT
-	// and vault payloads (0 when absent), so a verifier can require a plain
-	// ledger transfer or EVM tx to carry neither.
+	// PSBTBytes is the length of the optional PSBT payload (0 when absent).
+	// With VaultPayloadBytes, it lets a verifier require a plain ledger
+	// transfer or EVM tx to carry neither payload.
 	PSBTBytes int `json:"psbt_bytes"`
 	// VaultPayloadBytes is the length of the optional vault payload (0 when absent).
 	VaultPayloadBytes int `json:"vault_payload_bytes"`
@@ -332,14 +333,16 @@ func (s *TxService) BroadcastAsync(ctx context.Context, hexTx string) (*CometRPC
 }
 
 // FeeEstimate returns the minimum, average, and recommended transaction
-// fee based on recent confirmed transactions. opts may be nil.
-//
-// opts is variadic so pre-0.3 calls (FeeEstimate(ctx)) still compile; only
-// the first value is used.
-func (s *TxService) FeeEstimate(ctx context.Context, opts ...*FeeEstimateOptions) (*FeeEstimateResponse, *Response, error) {
+// fee based on recent confirmed transactions. Use FeeEstimateWithOptions
+// to price a specific tx type or EVM gas amount.
+func (s *TxService) FeeEstimate(ctx context.Context) (*FeeEstimateResponse, *Response, error) {
+	return s.FeeEstimateWithOptions(ctx, nil)
+}
+
+// FeeEstimateWithOptions is FeeEstimate with ?type= and ?gas=. opts may be nil.
+func (s *TxService) FeeEstimateWithOptions(ctx context.Context, opts *FeeEstimateOptions) (*FeeEstimateResponse, *Response, error) {
 	q := url.Values{}
-	if len(opts) > 0 && opts[0] != nil {
-		opts := opts[0]
+	if opts != nil {
 		setIf(q, "type", opts.Type)
 		if opts.Gas > 0 {
 			q.Set("gas", strconv.FormatUint(opts.Gas, 10))
@@ -481,6 +484,9 @@ type ProofVerifyResponse struct {
 // An invalid proof is Valid=false with a Reason, not an error. The root is
 // the node's local record, so cross-check another node for high-value use.
 func (s *TxService) VerifyProof(ctx context.Context, rip json.RawMessage) (*ProofVerifyResponse, *Response, error) {
+	if len(rip) == 0 {
+		return nil, nil, errors.New("tachi: Tx.VerifyProof needs a RIP proof; call Tx.Get with TxOptions{RIP: true}")
+	}
 	body := struct {
 		RIP json.RawMessage `json:"rip"`
 	}{RIP: rip}

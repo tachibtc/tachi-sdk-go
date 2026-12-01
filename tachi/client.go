@@ -265,7 +265,10 @@ func (c *Client) Do(ctx context.Context, req *http.Request, v interface{}) (*Res
 
 	response := &Response{Response: resp}
 	if h := resp.Header.Get("X-Tachi-Height"); h != "" {
-		response.TachiHeight, _ = strconv.ParseInt(h, 10, 64) // malformed: leave 0
+		// ParseInt returns MaxInt64 with ErrRange on overflow; only a clean parse counts.
+		if n, err := strconv.ParseInt(h, 10, 64); err == nil {
+			response.TachiHeight = n
+		}
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))

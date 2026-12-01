@@ -164,6 +164,11 @@ type BalanceResponse struct {
 	// the pending fields are then partial.
 	MempoolChecked bool `json:"mempool_checked"`
 	// Height is the last block the node committed when it answered.
+	//
+	// AvailableSat through Height were added in daemon r14. An older daemon
+	// omits them and they decode as zero, so Height == 0 means "not sent":
+	// do not read AvailableSat == 0 as nothing spendable; fall back to
+	// BalanceSat.
 	Height int64 `json:"height"`
 }
 

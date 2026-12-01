@@ -2,6 +2,7 @@ package tachi
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strconv"
 )
@@ -94,7 +95,9 @@ type VaultResponse struct {
 
 // Get returns one vault by its 64-char hex id, plus the VTXOs locked to
 // it. Reconstruction parameters are redacted as on List unless the Client
-// has a master or vault-scoped API key.
+// has a master or vault-scoped API key. Redacted fields are omitted, so
+// they read as zero values: without a key, an empty UserKey or a zero
+// Threshold means "not shown", not "unset".
 func (s *VaultService) Get(ctx context.Context, vaultID string) (*VaultResponse, *Response, error) {
 	var out VaultResponse
 	resp, err := s.client.get(ctx, "tachi_vault", url.Values{"vault_id": {vaultID}}, &out)
@@ -158,8 +161,12 @@ type VaultExitsResponse struct {
 
 // Exits reports a vault's cooperative and unilateral exit paths. Requires
 // a Client created with WithAPIKey using a master or vault-scoped key;
-// without one the daemon answers 401.
+// without one it fails before any request, and a key the daemon rejects
+// comes back as a 401 *ErrorResponse.
 func (s *VaultService) Exits(ctx context.Context, vaultID string) (*VaultExitsResponse, *Response, error) {
+	if s.client.apiKey == "" {
+		return nil, nil, errors.New("tachi: Vault.Exits needs a Client created with WithAPIKey (master or vault-scoped key)")
+	}
 	var out VaultExitsResponse
 	resp, err := s.client.get(ctx, "tachi_vaultExits", url.Values{"vault_id": {vaultID}}, &out)
 	if err != nil {

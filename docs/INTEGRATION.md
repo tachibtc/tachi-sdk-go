@@ -299,7 +299,8 @@ c.Tx.Decode(ctx, hexTx string) (*TxDecodeResponse, *Response, error)
 c.Tx.Validate(ctx, hexTx string) (*TxValidateResponse, *Response, error)
 c.Tx.BroadcastSync(ctx, hexTx string) (*CometRPCResponse, *Response, error)
 c.Tx.BroadcastAsync(ctx, hexTx string) (*CometRPCResponse, *Response, error)
-c.Tx.FeeEstimate(ctx, opts ...*FeeEstimateOptions) (*FeeEstimateResponse, *Response, error)
+c.Tx.FeeEstimate(ctx) (*FeeEstimateResponse, *Response, error)
+c.Tx.FeeEstimateWithOptions(ctx, opts *FeeEstimateOptions) (*FeeEstimateResponse, *Response, error)
 c.Tx.Status(ctx, hash string) (*TxStatusResponse, *Response, error)
 c.Tx.Withdraw(ctx, txHash string) (*WithdrawResponse, *Response, error)
 c.Tx.DepositStatus(ctx, txid string, vout uint32) (*DepositStatusResponse, *Response, error)
@@ -331,7 +332,7 @@ if !valid.Valid {
 
 resp, _, err := c.Tx.BroadcastSync(ctx, hexTx)
 
-fee, _, err := c.Tx.FeeEstimate(ctx, &tachi.FeeEstimateOptions{Type: "transfer"})
+fee, _, err := c.Tx.FeeEstimateWithOptions(ctx, &tachi.FeeEstimateOptions{Type: "transfer"})
 fmt.Println("use", fee.RecommendedFeeSat, "sat")
 
 st, _, err := c.Tx.Status(ctx, txHash)

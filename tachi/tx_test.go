@@ -182,7 +182,7 @@ func TestTxService_FeeEstimate_Options(t *testing.T) {
 		w.Header().Set("X-Tachi-Height", "1938513")
 		_, _ = io.WriteString(w, `{"min_fee_sat":1,"avg_fee_sat":0,"recommended_fee_sat":1,"type":"evm_call","sample_size":0,"from_height":1938494,"to_height":1938513,"is_estimate":true,"gas_fee_sat":21,"min_gas_price":1,"gas_price_unit":1000}`)
 	})
-	got, resp, err := ts.client.Tx.FeeEstimate(context.Background(), &FeeEstimateOptions{Type: "evm_call", Gas: 21000})
+	got, resp, err := ts.client.Tx.FeeEstimateWithOptions(context.Background(), &FeeEstimateOptions{Type: "evm_call", Gas: 21000})
 	if err != nil {
 		t.Fatalf("FeeEstimate: %v", err)
 	}
@@ -267,5 +267,31 @@ func TestTxService_Decode_EVMFields(t *testing.T) {
 	}
 	if got.EVMTo != "0xa0fb" || got.EVMData != "0xa9059cbb" || got.GasLimit != 67099 || got.GasPrice != 1 {
 		t.Errorf("got %+v", got)
+	}
+}
+
+// Guards added in PR #16 review: each fails before (or instead of) trusting bad input.
+func TestReviewGuards(t *testing.T) {
+	ts := setup(t)
+	ts.mux.HandleFunc("/tachi_feeEstimate", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Tachi-Height", "99999999999999999999") // overflows int64
+		_, _ = io.WriteString(w, `{}`)
+	})
+	_, resp, err := ts.client.Tx.FeeEstimate(context.Background())
+	if err != nil || resp.TachiHeight != 0 {
+		t.Errorf("overflowing X-Tachi-Height: TachiHeight = %d, err = %v; want 0, nil", resp.TachiHeight, err)
+	}
+	ctx := context.Background()
+	if _, _, err := ts.client.Tx.VerifyProof(ctx, nil); err == nil {
+		t.Error("VerifyProof(nil): want error")
+	}
+	if _, _, err := ts.client.EVM.Logs(ctx, &EVMLogsFilter{FromHeight: 1, Topics: make([]string, 5)}); err == nil {
+		t.Error("Logs with 5 topics: want error")
+	}
+	if _, _, err := ts.client.EVM.Logs(ctx, &EVMLogsFilter{FromHeight: -1}); err == nil {
+		t.Error("Logs with FromHeight -1: want error")
+	}
+	if _, _, err := ts.client.Vault.Exits(ctx, "82d2"); err == nil {
+		t.Error("Exits without API key: want error")
 	}
 }

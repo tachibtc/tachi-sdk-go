@@ -3,6 +3,7 @@ package tachi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 )
@@ -266,7 +267,7 @@ type EVMLogsFilter struct {
 	// Address limits logs to one contract (0x hex).
 	Address string
 	// Topics filters topic0..topic3 (32-byte hex); an empty string matches
-	// anything at that position. At most 4 entries are used.
+	// anything at that position. More than 4 entries is an error.
 	Topics []string
 }
 
@@ -296,8 +297,11 @@ type EVMLogsResponse struct {
 // like eth_getLogs. The daemon runs at most 4 scans at once (429
 // *ErrorResponse when busy) and reads at most 500 EVM txs per scan.
 func (s *EVMService) Logs(ctx context.Context, f *EVMLogsFilter) (*EVMLogsResponse, *Response, error) {
-	if f == nil {
-		return nil, nil, errors.New("tachi: EVM.Logs needs a filter with FromHeight")
+	if f == nil || f.FromHeight <= 0 {
+		return nil, nil, errors.New("tachi: EVM.Logs needs a filter with FromHeight >= 1")
+	}
+	if len(f.Topics) > 4 {
+		return nil, nil, fmt.Errorf("tachi: EVM.Logs takes at most 4 topics, got %d", len(f.Topics))
 	}
 	q := url.Values{"from_height": {strconv.FormatInt(f.FromHeight, 10)}}
 	if f.ToHeight > 0 {
@@ -305,9 +309,7 @@ func (s *EVMService) Logs(ctx context.Context, f *EVMLogsFilter) (*EVMLogsRespon
 	}
 	setIf(q, "address", f.Address)
 	for i, t := range f.Topics {
-		if i < 4 {
-			setIf(q, "topic"+strconv.Itoa(i), t)
-		}
+		setIf(q, "topic"+strconv.Itoa(i), t)
 	}
 	var out EVMLogsResponse
 	resp, err := s.client.get(ctx, "tachi_evmLogs", q, &out)

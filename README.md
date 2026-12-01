@@ -130,7 +130,8 @@ Decode(ctx, hexTx string) (*TxDecodeResponse, *Response, error)                 
 Validate(ctx, hexTx string) (*TxValidateResponse, *Response, error)                // POST /tachi_txValidate
 BroadcastSync(ctx, hexTx string) (*CometRPCResponse, *Response, error)             // POST /tachi_txBroadcastSync
 BroadcastAsync(ctx, hexTx string) (*CometRPCResponse, *Response, error)            // POST /tachi_txBroadcastAsync
-FeeEstimate(ctx, opts ...*FeeEstimateOptions) (*FeeEstimateResponse, *Response, error) // GET /tachi_feeEstimate?type=&gas=
+FeeEstimate(ctx) (*FeeEstimateResponse, *Response, error)                          // GET /tachi_feeEstimate
+FeeEstimateWithOptions(ctx, opts *FeeEstimateOptions) (*FeeEstimateResponse, *Response, error) // GET /tachi_feeEstimate?type=&gas=
 Status(ctx, hash string) (*TxStatusResponse, *Response, error)                     // GET /tachi_txStatus
 Withdraw(ctx, txHash string) (*WithdrawResponse, *Response, error)                 // GET /tachi_withdraw
 DepositStatus(ctx, txid string, vout uint32) (*DepositStatusResponse, *Response, error) // GET /tachi_depositStatus
