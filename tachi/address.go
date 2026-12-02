@@ -198,7 +198,8 @@ type NonceResponse struct {
 
 // Nonce returns the next expected nonce for address: the one its next EVM tx
 // must carry. Only EVM txs are nonce-checked; other tx types sign a nonce the
-// daemon never checks, since spending their VTXO inputs blocks replays.
+// daemon never checks, since spending their VTXO inputs blocks replays. Deposits
+// spend none: on retry, resend the same signed bytes instead of re-signing.
 func (s *AddressService) Nonce(ctx context.Context, address string) (*NonceResponse, *Response, error) {
 	var out NonceResponse
 	resp, err := s.client.get(ctx, "tachi_nonce", url.Values{"address": {address}}, &out)
