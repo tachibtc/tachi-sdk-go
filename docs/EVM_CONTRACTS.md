@@ -281,7 +281,7 @@ func (w *wallet) sendEvmTx(ctx context.Context, c *tachi.Client, to *common.Addr
 ```
 
 1. **Fee**: the gas limit times the gas price, in sats. It is set aside; what isn't used comes back as a refund.
-2. **Nonce**: `c.EVM.Account(pubkey).Nonce` is the number this transaction must use. `c.Address.Nonce(...).Nonce` gives the same number. Don't use the deprecated `NextNonce`: older daemons report it one too high. To send several transactions before the first commits, count up from this nonce locally (the daemon queues up to 64 ahead), paying each one's gas from different VTXOs.
+2. **Nonce**: `c.EVM.Account(pubkey).Nonce` is the number this transaction must use. `c.Address.Nonce(...).Nonce` gives the same number. Don't use the deprecated `NextNonce`: older daemons report it one too high. To send several transactions before the first commits, count up from this nonce locally (the daemon queues up to 64 ahead, but at most 16 transactions per sender past the next expected nonce; more are rejected with code 9), paying each one's gas from different VTXOs.
 3. **Sign**: a BIP-340 Schnorr signature over `tx.sigHash()`.
 4. **Broadcast**: `code: 0` only means the network **accepted** it. Whether it **succeeded** is in the receipt.
 
