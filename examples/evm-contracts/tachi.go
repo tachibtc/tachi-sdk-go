@@ -127,7 +127,7 @@ func (w *wallet) sendEvmTx(ctx context.Context, c *tachi.Client, to *common.Addr
 	fee := feeSats(gasLimit, minGasPrice)
 	inputs, sum := w.pickInputs(ctx, c, fee)
 
-	// The nonce the next EVM tx must use. (Not tachi_nonce's next_nonce: that is one too high.)
+	// The nonce the next EVM tx must use. (Not tachi_nonce's deprecated next_nonce.)
 	acct, _, err := c.EVM.Account(ctx, hex.EncodeToString(w.PubKey))
 	must(err)
 

@@ -400,7 +400,7 @@ or 32/33-byte hex) throughout this service.
 - **`VTXOs`** — `GET /tachi_addressVtxos`. Unspent VTXOs by default; pass `includeSpent=true` for full history. Items are `VTXOItem`, the same shape as `VTXOResponse` (see [VTXO](#vtxo)).
 - **`Transactions`** — `GET /tachi_addressTransactions`. Height-cursor paginated (`opts.BeforeHeight`, `opts.PageSize`); `opts.AfterHeight` is an exclusive lower bound where the scan stops, and `opts.Type` keeps one tx type — see [Pagination](#pagination). The scan is bounded by a server-side time budget rather than a fixed block count, so a sparse address can return zero transactions along with a valid cursor to keep walking.
 - **`Balance`** — `GET /tachi_balance`. `{Pubkey, BalanceSat, AvailableSat, LockedSat, PendingOutSat, PendingInSat, MempoolChecked, Height}`. `BalanceSat` includes locked VTXOs; `AvailableSat` is what the owner can spend now. When `MempoolChecked` is false the pending fields are partial.
-- **`Nonce`** — `GET /tachi_nonce`. `{Address, Nonce, NextNonce}` — use `NextNonce` for your next outgoing transaction. For EVM txs (`TxDeploy`/`TxCall`), use `EVM.Account(pubkey).Nonce` instead: `NextNonce` is one too high for them.
+- **`Nonce`** — `GET /tachi_nonce`. `{Address, Nonce, NextNonce}` — `Nonce` is the next expected nonce: sign your next EVM tx (`TxDeploy`/`TxCall`) with it. `NextNonce` is deprecated; it equals `Nonce` on current daemons but is one too high on daemons before tachibtc/daemon#162, so don't sign with it. Only EVM txs are nonce-checked. Other tx types sign a nonce the daemon never checks, because spending their VTXOs blocks replays. The daemon admits an EVM nonce up to 64 past the next expected one, so you can broadcast N+1 before N commits (count up locally; each tx needs its own unspent VTXOs for gas). A block still applies them in exact order.
 - **`Mempool`** — `GET /tachi_mempoolByAddress`. Pending transactions crediting or spending this address. Poll once for current state, then prefer `WS.Subscribe` for new arrivals instead of re-polling.
 
 ```go
@@ -413,7 +413,7 @@ for _, v := range vtxos.VTXOs {
 }
 
 nonce, _, err := c.Address.Nonce(ctx, addr)
-// build your next tx with nonce.NextNonce
+// sign your next EVM tx with nonce.Nonce
 ```
 
 ### Dashboard
@@ -551,7 +551,7 @@ c.EVM.Pubkey(ctx, address string) (*EVMPubkeyResponse, *Response, error)
 
 Addresses are `0x`-prefixed 20-byte hex; hashes are 32-byte hex. All reads are against committed state.
 
-- **`Call`** — `POST /tachi_evmCall` `{from?, to?, data, gas?, nonce?}`. Like `eth_call`: runs calldata without committing. Leave `To` empty to simulate a deploy of `Data` and size its gas limit. Gas is capped at 1,000,000. Pass `Nonce` (the one you will sign with: `EVM.Account(pubkey).Nonce`, not `Address.Nonce`'s `NextNonce`, which is one too high for EVM txs) so a simulated deploy gets the right contract address. Rate-limited per IP (429 `*ErrorResponse`). `EVMCallResponse{Status, GasUsed, ContractAddress, ReturnData, Logs, Error}`.
+- **`Call`** — `POST /tachi_evmCall` `{from?, to?, data, gas?, nonce?}`. Like `eth_call`: runs calldata without committing. Leave `To` empty to simulate a deploy of `Data` and size its gas limit. Gas is capped at 1,000,000. Pass `Nonce` (the one you will sign with: `EVM.Account(pubkey).Nonce` or `Address.Nonce`'s `Nonce`, not the deprecated `NextNonce`) so a simulated deploy gets the right contract address. Rate-limited per IP (429 `*ErrorResponse`). `EVMCallResponse{Status, GasUsed, ContractAddress, ReturnData, Logs, Error}`.
 - **`Code`** — `GET /tachi_evmCode?address=`. Runtime bytecode, `"0x"` when there is none.
 - **`Receipt`** — `GET /tachi_evmReceipt?hash=`. Status (1 ok, 0 reverted but applied), gas, fee/refund sats, return data and logs, plus tx hash, height, index, block time, sender and gas params. If the node's CometBFT hasn't indexed the tx, only the stored receipt fields are set. 400 `*ErrorResponse` if there is no receipt.
 - **`Account`** — `GET /tachi_evmAccount?address=`. Takes a `0x` address or a Tachi pubkey hex (echoed back as `Pubkey`). `{Address, Pubkey, Nonce, IsContract, CodeSize, CodeHash}`; with a pubkey, `Nonce` is the sender nonce the next tx must use.
