@@ -179,12 +179,21 @@ func (w *WSConn) readLoop() {
 		var evt WSEvent
 		if err := w.conn.ReadJSON(&evt); err != nil {
 			select {
+			case <-w.done: // closed by the caller: not an error
+				return
+			default:
+			}
+			select {
 			case w.errc <- err:
 			default:
 			}
 			return
 		}
-		w.events <- evt
+		select {
+		case w.events <- evt:
+		case <-w.done: // closed with nobody reading Events
+			return
+		}
 	}
 }
 
