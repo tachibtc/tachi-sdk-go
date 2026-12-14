@@ -112,3 +112,46 @@ func TestWSService_Subscribe_SchemeTranslation(t *testing.T) {
 		t.Fatal("expected dial error against an unreachable address, got nil")
 	}
 }
+
+// Close must end the read loop even when the event buffer is full and nobody
+// reads it, and a close by the caller is not an error.
+func TestWSConn_CloseWithUnreadEvents(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/tachi_ws", func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		conn, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for conn.WriteJSON(WSEvent{Event: "block"}) == nil {
+		}
+	})
+	c, err := NewClient(WithBaseURL(setupServer(t, mux)))
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	conn, err := c.WS.Subscribe(context.Background(), SubscribeOptions{Blocks: true})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); len(conn.events) < cap(conn.events); {
+		if time.Now().After(deadline) {
+			t.Fatal("event buffer never filled")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	select {
+	case <-conn.readDone: // nothing was drained, so Close alone ended it
+	case <-time.After(3 * time.Second):
+		t.Fatal("the read loop is still running after Close")
+	}
+	select {
+	case err := <-conn.Err():
+		t.Errorf("Err after Close = %v, want nothing", err)
+	default:
+	}
+}

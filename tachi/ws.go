@@ -145,6 +145,8 @@ type WSConn struct {
 	errc chan error
 	// done signals the ping keepalive goroutine to stop when Close is called.
 	done chan struct{}
+	// readDone is closed when readLoop has returned.
+	readDone chan struct{}
 	// closeOnce ensures Close only closes conn once, even if called concurrently.
 	closeOnce sync.Once
 }
@@ -170,6 +172,7 @@ func (w *WSConn) Close() error {
 }
 
 func (w *WSConn) readLoop() {
+	defer close(w.readDone)
 	defer close(w.events)
 	_ = w.conn.SetReadDeadline(time.Now().Add(pongWait))
 	w.conn.SetPongHandler(func(string) error {
@@ -179,12 +182,21 @@ func (w *WSConn) readLoop() {
 		var evt WSEvent
 		if err := w.conn.ReadJSON(&evt); err != nil {
 			select {
+			case <-w.done: // closed by the caller: not an error
+				return
+			default:
+			}
+			select {
 			case w.errc <- err:
 			default:
 			}
 			return
 		}
-		w.events <- evt
+		select {
+		case w.events <- evt:
+		case <-w.done: // closed with nobody reading Events
+			return
+		}
 	}
 }
 
@@ -262,6 +274,8 @@ func (s *WSService) Subscribe(ctx context.Context, opts SubscribeOptions) (*WSCo
 		events: make(chan WSEvent, 32),
 		errc:   make(chan error, 1),
 		done:   make(chan struct{}),
+
+		readDone: make(chan struct{}),
 	}
 	go wc.readLoop()
 	go wc.pingLoop()
