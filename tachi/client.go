@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -128,7 +129,8 @@ func WithHTTPClient(hc *http.Client) ClientOption {
 	return func(c *Client) { c.client = hc }
 }
 
-// WithAPIKey attaches an X-Api-Key header to every request. Pass the
+// WithAPIKey attaches an X-Api-Key header to every request, but not to
+// redirects that leave the base URL's host. Pass the
 // daemon's master BTC_RPC_API_KEY to unlock privileged bitcoind methods,
 // vault reconstruction parameters on Vault.List, and the vaults_by_user
 // query path, or a client key registered with the relevant scope.
@@ -252,7 +254,9 @@ type Response struct {
 func (c *Client) Do(ctx context.Context, req *http.Request, v interface{}) (*Response, error) {
 	req = req.WithContext(ctx)
 
-	resp, err := c.client.Do(req)
+	hc := *c.client // a copy: the caller's client keeps its own redirect policy
+	hc.CheckRedirect = dropKeyOffOrigin(hc.CheckRedirect)
+	resp, err := hc.Do(req)
 	if err != nil {
 		select {
 		case <-ctx.Done():
@@ -320,6 +324,25 @@ type ErrorResponse struct {
 func (r *ErrorResponse) Error() string {
 	req := r.Response.Request
 	return fmt.Sprintf("tachi: %v %v: %d %s", req.Method, req.URL, r.Response.StatusCode, r.Message)
+}
+
+// dropKeyOffOrigin wraps a redirect policy (nil means net/http's default) so
+// X-Api-Key only follows redirects that stay on the original host and port and
+// don't go from https to http. net/http copies the header to every redirect.
+func dropKeyOffOrigin(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		from := via[0].URL
+		if !strings.EqualFold(req.URL.Host, from.Host) || (from.Scheme == "https" && req.URL.Scheme != "https") {
+			req.Header.Del("X-Api-Key")
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
 }
 
 // isLoopbackHost reports whether host (a URL hostname, no port) refers to

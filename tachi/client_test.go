@@ -3,6 +3,7 @@ package tachi
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -229,5 +230,63 @@ func TestClient_Do_ErrorResponse(t *testing.T) {
 	}
 	if !strings.Contains(errResp.Error(), "400") {
 		t.Errorf("Error() = %q, missing status code", errResp.Error())
+	}
+}
+
+func TestClient_APIKeyStaysOnOriginalHost(t *testing.T) {
+	keys := map[string]string{}
+	record := func(name string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			keys[name] = r.Header.Get("X-Api-Key")
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}
+	}
+	other := http.NewServeMux()
+	other.HandleFunc("/health", record("other"))
+	otherURL := setupServer(t, other)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/same/health", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/moved", http.StatusFound)
+	})
+	mux.HandleFunc("/moved", record("same"))
+	mux.HandleFunc("/cross/health", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, otherURL+"health", http.StatusFound)
+	})
+	base := setupServer(t, mux)
+
+	hc := &http.Client{}
+	for _, path := range []string{"same/", "cross/"} {
+		c, err := NewClient(WithBaseURL(base+path), WithAPIKey("secret"), WithHTTPClient(hc))
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		if _, _, err := c.Node.Health(context.Background()); err != nil {
+			t.Fatalf("Health via %s: %v", path, err)
+		}
+	}
+	if keys["same"] != "secret" {
+		t.Errorf("key on a same-host redirect = %q, want it kept", keys["same"])
+	}
+	if got, ok := keys["other"]; !ok || got != "" {
+		t.Errorf("key on a cross-host redirect = %q (reached: %v), want none", got, ok)
+	}
+	if hc.CheckRedirect != nil {
+		t.Error("the caller's http.Client was modified")
+	}
+}
+
+func TestDropKeyOffOrigin_HTTPSDowngrade(t *testing.T) {
+	req := func(u string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, u, nil)
+		r.Header.Set("X-Api-Key", "secret")
+		return r
+	}
+	next := req("http://node.example/b")
+	if err := dropKeyOffOrigin(nil)(next, []*http.Request{req("https://node.example/a")}); err != nil {
+		t.Fatal(err)
+	}
+	if got := next.Header.Get("X-Api-Key"); got != "" {
+		t.Errorf("key after https to http = %q, want none", got)
 	}
 }
