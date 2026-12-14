@@ -331,15 +331,17 @@ func (r *ErrorResponse) Error() string {
 // don't go from https to http. net/http copies the header to every redirect.
 func dropKeyOffOrigin(next func(*http.Request, []*http.Request) error) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
+		if next != nil {
+			if err := next(req, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		// Last: next may have changed the URL or copied the headers back.
 		from := via[0].URL
 		if !strings.EqualFold(req.URL.Host, from.Host) || (from.Scheme == "https" && req.URL.Scheme != "https") {
 			req.Header.Del("X-Api-Key")
-		}
-		if next != nil {
-			return next(req, via)
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
 		}
 		return nil
 	}

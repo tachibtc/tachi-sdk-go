@@ -282,11 +282,21 @@ func TestDropKeyOffOrigin_HTTPSDowngrade(t *testing.T) {
 		r.Header.Set("X-Api-Key", "secret")
 		return r
 	}
-	next := req("http://node.example/b")
-	if err := dropKeyOffOrigin(nil)(next, []*http.Request{req("https://node.example/a")}); err != nil {
-		t.Fatal(err)
+	via := []*http.Request{req("https://node.example/a")}
+	copyHeaders := func(r *http.Request, via []*http.Request) error {
+		r.Header = via[0].Header.Clone()
+		return nil
 	}
-	if got := next.Header.Get("X-Api-Key"); got != "" {
-		t.Errorf("key after https to http = %q, want none", got)
+	for name, policy := range map[string]func(*http.Request, []*http.Request) error{"default": nil, "copies headers": copyHeaders} {
+		next := req("http://node.example/b")
+		if err := dropKeyOffOrigin(policy)(next, via); err != nil {
+			t.Fatal(err)
+		}
+		if got := next.Header.Get("X-Api-Key"); got != "" {
+			t.Errorf("%s policy: key after https to http = %q, want none", name, got)
+		}
+	}
+	if err := dropKeyOffOrigin(func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse })(req("http://other.example/"), via); err != http.ErrUseLastResponse {
+		t.Errorf("policy error = %v, want it returned unchanged", err)
 	}
 }

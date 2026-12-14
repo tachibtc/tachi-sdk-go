@@ -144,14 +144,10 @@ func TestWSConn_CloseWithUnreadEvents(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	time.Sleep(100 * time.Millisecond) // without draining, the loop must already have ended
-	buffered := len(conn.events)
-	n := 0
-	for range conn.Events() {
-		n++
-	}
-	if n != buffered {
-		t.Errorf("drained %d events, want the %d buffered at Close: the read loop was still running", n, buffered)
+	select {
+	case <-conn.readDone: // nothing was drained, so Close alone ended it
+	case <-time.After(3 * time.Second):
+		t.Fatal("the read loop is still running after Close")
 	}
 	select {
 	case err := <-conn.Err():
